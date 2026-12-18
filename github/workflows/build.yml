@@ -1,0 +1,32 @@
+name: build-dll
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch ScriptHookVDotNet v3
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path lib | Out-Null
+          $url = "https://github.com/scripthookvdotnet/scripthookvdotnet-nightly/releases/latest/download/ScriptHookVDotNet.v3.zip"
+          Invoke-WebRequest -Uri $url -OutFile shvdn.zip
+          Expand-Archive -Path shvdn.zip -DestinationPath shvdn -Force
+          $dll = Get-ChildItem -Path shvdn -Recurse -Filter "ScriptHookVDotNet3.dll" | Select-Object -First 1
+          Copy-Item $dll.FullName -Destination "lib\ScriptHookVDotNet3.dll"
+
+      - name: Build
+        run: dotnet build BodyguardSquad.csproj -c Release
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BodyguardSquad-dll
+          path: bin/Release/net48/BodyguardSquad.dll
