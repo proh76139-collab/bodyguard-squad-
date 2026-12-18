@@ -15,9 +15,13 @@ jobs:
         with:
           arch: x64
 
+      - name: Build ScriptHookV import lib
+        shell: cmd
+        run: lib /nologo /def:ScriptHookV.def /out:ScriptHookV.lib /machine:x64
+
       - name: Compile ASI
         shell: cmd
-        run: cl /nologo /LD /EHsc /O2 /MT /DNDEBUG BodyguardSquad.cpp /Fe:BodyguardSquad.asi
+        run: cl /nologo /LD /EHsc /O2 /Oi /MT /DNDEBUG BodyguardSquad.cpp ScriptHookV.lib /Fe:BodyguardSquad.asi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
