@@ -3,6 +3,7 @@ using GTA.Math;
 using GTA.Native;
 using System;
 using System.Collections.Generic;
+using System.IO;
 
 public class BodyguardSquad : Script
 {
@@ -10,147 +11,194 @@ public class BodyguardSquad : Script
     private const float FollowRadius = 3.0f;
     private const float EngageRadius = 65.0f;
 
-    private readonly List<Ped> guards = new List<Ped>();
-    private readonly List<Vehicle> vehicles = new List<Vehicle>();
+    private readonly List<int> guards = new List<int>();
+    private readonly List<int> vehicles = new List<int>();
 
-    private readonly Model guardModel = PedHash.Marine01SMY;
-    private readonly Model vehicleModel = VehicleHash.Granger;
-    private readonly WeaponHash guardWeapon = WeaponHash.SMG;
+    private int pedHash = 0;
+    private int vehicleHash = 0;
+    private int weaponHash = 0;
+    private int playerRelHash = 0;
 
     private int groupIndex = -1;
     private int lastTaskTime = 0;
     private int lastSpawnTime = 0;
-    private bool initialized = false;
+    private bool hashesReady = false;
+    private bool startLogged = false;
+    private bool modelRequestLogged = false;
+    private bool nearbyErrorLogged = false;
+
+    private static readonly string LogPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+        "BodyguardDebug.log");
 
     public BodyguardSquad()
     {
+        Log("constructor");
         Tick += OnTick;
         Interval = 0;
     }
 
-    private bool IsModelReady(Model model)
+    private static void Log(string msg)
     {
-        if (!Function.Call<bool>(Hash.HAS_MODEL_LOADED, model.Hash))
+        try
         {
-            Function.Call(Hash.REQUEST_MODEL, model.Hash);
-            return false;
+            File.AppendAllText(LogPath, DateTime.Now.ToString("HH:mm:ss") + " " + msg + Environment.NewLine);
         }
-        return true;
+        catch { }
+    }
+
+    private bool EnsureModelLoaded(int hash)
+    {
+        if (Function.Call<bool>(Hash.HAS_MODEL_LOADED, (uint)hash))
+            return true;
+        Function.Call(Hash.REQUEST_MODEL, (uint)hash);
+        return false;
     }
 
     private void OnTick(object sender, EventArgs e)
     {
         try
         {
-            if (Game.IsLoading) return;
-            var player = Game.Player.Character;
-            if (player == null || !player.Exists()) return;
-
-            int now = Game.GameTime;
-
-            if (!initialized)
+            if (!startLogged)
             {
-                Function.Call(Hash.SET_PED_AS_GROUP_LEADER, player.Handle);
-                groupIndex = Function.Call<int>(Hash.GET_PED_GROUP_INDEX, player.Handle);
-                if (groupIndex < 0) groupIndex = 0;
-                initialized = true;
+                startLogged = true;
+                Log("tick started timer=" + Function.Call<int>(Hash.GET_GAME_TIMER));
             }
 
-            guards.RemoveAll(g => g == null || !g.Exists() || !g.IsAlive);
+            int player = Function.Call<int>(Hash.PLAYER_PED_ID);
+            if (player == 0) return;
+            if (!Function.Call<bool>(Hash.DOES_ENTITY_EXIST, player)) return;
+            if (Function.Call<bool>(Hash.IS_PED_DEAD_OR_DYING, player, true)) return;
 
-            if (guards.Count < GuardCount && now - lastSpawnTime > 200)
+            int now = Function.Call<int>(Hash.GET_GAME_TIMER);
+
+            if (!hashesReady)
             {
-                if (IsModelReady(guardModel))
+                pedHash = Function.Call<int>(Hash.GET_HASH_KEY, "s_m_y_marine_01");
+                vehicleHash = Function.Call<int>(Hash.GET_HASH_KEY, "granger");
+                weaponHash = Function.Call<int>(Hash.GET_HASH_KEY, "WEAPON_SMG");
+                playerRelHash = Function.Call<int>(Hash.GET_HASH_KEY, "PLAYER");
+                hashesReady = true;
+                Log("hashes ped=" + pedHash + " veh=" + vehicleHash + " wpn=" + weaponHash + " rel=" + playerRelHash);
+            }
+
+            if (groupIndex < 0)
+            {
+                Function.Call(Hash.SET_PED_AS_GROUP_LEADER, player);
+                groupIndex = Function.Call<int>(Hash.GET_PED_GROUP_INDEX, player);
+                if (groupIndex < 0) groupIndex = 0;
+                Log("groupIndex=" + groupIndex);
+            }
+
+            for (int i = guards.Count - 1; i >= 0; i--)
+            {
+                int g = guards[i];
+                if (g == 0 || !Function.Call<bool>(Hash.DOES_ENTITY_EXIST, g) ||
+                    Function.Call<bool>(Hash.IS_PED_DEAD_OR_DYING, g, true))
+                {
+                    guards.RemoveAt(i);
+                }
+            }
+
+            if (guards.Count < GuardCount && now - lastSpawnTime > 250)
+            {
+                if (EnsureModelLoaded(pedHash))
                 {
                     SpawnOneGuard(player);
                     lastSpawnTime = now;
+                }
+                else if (!modelRequestLogged)
+                {
+                    modelRequestLogged = true;
+                    Log("ped model requested waiting");
                 }
             }
 
             MaintainGuards(player);
             HandleFollowAndVehicles(player, now);
-            EngageEnemies(player);
+            TryEngageEnemies(player);
         }
-        catch
+        catch (Exception ex)
         {
-            // keep script thread alive on port hiccup
+            Log("EX " + ex.GetType().Name + ": " + ex.Message);
         }
     }
 
-    private void SpawnOneGuard(Ped player)
+    private void SpawnOneGuard(int player)
     {
+        Ped p = new Ped(player);
+        Vector3 ppos = p.Position;
+        float phead = p.Heading;
+
         int slot = guards.Count;
         double angle = slot * (Math.PI * 2.0 / GuardCount);
-        Vector3 offset = new Vector3(
-            (float)Math.Cos(angle) * FollowRadius,
-            (float)Math.Sin(angle) * FollowRadius,
-            0f);
+        float x = ppos.X + (float)Math.Cos(angle) * FollowRadius;
+        float y = ppos.Y + (float)Math.Sin(angle) * FollowRadius;
+        float z = ppos.Z;
 
-        Vector3 pos = player.Position + offset;
-        pos.Z = player.Position.Z;
+        int pedHandle = Function.Call<int>(Hash.CREATE_PED, 4, (uint)pedHash, x, y, z, phead, false, true);
+        if (pedHandle == 0 || !Function.Call<bool>(Hash.DOES_ENTITY_EXIST, pedHandle))
+        {
+            Log("CREATE_PED returned " + pedHandle);
+            return;
+        }
 
-        Ped ped = World.CreatePed(guardModel, pos, player.Heading);
-        if (ped == null || !ped.Exists()) return;
-
-        SetupGuard(ped);
-        guards.Add(ped);
+        SetupGuard(pedHandle);
+        guards.Add(pedHandle);
+        Log("spawned guard #" + guards.Count + " handle=" + pedHandle);
     }
 
-    private void SetupGuard(Ped ped)
+    private void SetupGuard(int ped)
     {
-        ped.IsInvincible = true;
-        ped.MaxHealth = 200;
-        ped.Health = 200;
-        ped.Armor = 100;
+        Function.Call(Hash.SET_ENTITY_INVINCIBLE, ped, true);
+        Function.Call(Hash.SET_PED_MAX_HEALTH, ped, 200);
+        Function.Call(Hash.SET_ENTITY_HEALTH, ped, 200, 0);
+        Function.Call(Hash.SET_PED_ARMOR, ped, 100);
 
-        ped.Weapons.Give(guardWeapon, 9999, true, true);
+        Function.Call(Hash.GIVE_WEAPON_TO_PED, ped, (uint)weaponHash, 9999, false, true);
 
-        // iOS SHVDN build me Combat properties strongly-typed enums hain — native call se set
-        Function.Call(Hash.SET_PED_COMBAT_ABILITY, ped.Handle, 2);
-        Function.Call(Hash.SET_PED_COMBAT_MOVEMENT, ped.Handle, 2);
-        Function.Call(Hash.SET_PED_COMBAT_RANGE, ped.Handle, 2);
+        Function.Call(Hash.SET_PED_COMBAT_ABILITY, ped, 2);
+        Function.Call(Hash.SET_PED_COMBAT_MOVEMENT, ped, 2);
+        Function.Call(Hash.SET_PED_COMBAT_RANGE, ped, 2);
 
-        uint playerRel = (uint)Game.GenerateHash("PLAYER");
-        Function.Call(Hash.SET_PED_RELATIONSHIP_GROUP_HASH, ped.Handle, playerRel);
-        Function.Call(Hash.SET_PED_CAN_BE_TARGETTED_BY_PLAYER, ped.Handle, false);
-        Function.Call(Hash.SET_CAN_ATTACK_FRIENDLY, ped.Handle, false, false);
-        Function.Call(Hash.SET_PED_CAN_SWITCH_WEAPON, ped.Handle, false);
-        Function.Call(Hash.SET_PED_DROPS_WEAPONS_WHEN_DEAD, ped.Handle, false);
+        Function.Call(Hash.SET_PED_RELATIONSHIP_GROUP_HASH, ped, (uint)playerRelHash);
+        Function.Call(Hash.SET_PED_CAN_BE_TARGETTED_BY_PLAYER, ped, false);
+        Function.Call(Hash.SET_CAN_ATTACK_FRIENDLY, ped, false, false);
+        Function.Call(Hash.SET_PED_CAN_SWITCH_WEAPON, ped, false);
+        Function.Call(Hash.SET_PED_DROPS_WEAPONS_WHEN_DEAD, ped, false);
 
         if (groupIndex >= 0)
         {
-            Function.Call(Hash.SET_PED_AS_GROUP_MEMBER, ped.Handle, groupIndex);
-            Function.Call(Hash.SET_PED_NEVER_LEAVES_GROUP, ped.Handle, true);
+            Function.Call(Hash.SET_PED_AS_GROUP_MEMBER, ped, groupIndex);
+            Function.Call(Hash.SET_PED_NEVER_LEAVES_GROUP, ped, true);
         }
     }
 
-    private void MaintainGuards(Ped player)
+    private void MaintainGuards(int player)
     {
-        foreach (var ped in guards)
+        foreach (int ped in guards)
         {
-            if (ped == null || !ped.Exists() || !ped.IsAlive) continue;
+            if (!Function.Call<bool>(Hash.DOES_ENTITY_EXIST, ped)) continue;
 
-            if (!ped.IsInvincible) ped.IsInvincible = true;
-            if (ped.Health < 200) ped.Health = 200;
-            if (ped.Armor < 100) ped.Armor = 100;
+            Function.Call(Hash.SET_ENTITY_INVINCIBLE, ped, true);
 
             if (groupIndex >= 0)
             {
-                bool inGroup = Function.Call<bool>(Hash.IS_PED_GROUP_MEMBER, ped.Handle, groupIndex);
+                bool inGroup = Function.Call<bool>(Hash.IS_PED_GROUP_MEMBER, ped, groupIndex);
                 if (!inGroup)
-                    Function.Call(Hash.SET_PED_AS_GROUP_MEMBER, ped.Handle, groupIndex);
+                    Function.Call(Hash.SET_PED_AS_GROUP_MEMBER, ped, groupIndex);
             }
         }
     }
 
-    private void HandleFollowAndVehicles(Ped player, int now)
+    private void HandleFollowAndVehicles(int player, int now)
     {
-        bool inVehicle = player.IsInVehicle();
+        bool inVeh = Function.Call<bool>(Hash.IS_PED_IN_ANY_VEHICLE, player, false);
 
-        if (inVehicle)
+        if (inVeh)
         {
-            Vehicle playerVeh = player.CurrentVehicle;
-            if (playerVeh == null || !playerVeh.Exists()) return;
+            int playerVeh = Function.Call<int>(Hash.GET_VEHICLE_PED_IS_IN, player, false);
+            if (playerVeh == 0 || !Function.Call<bool>(Hash.DOES_ENTITY_EXIST, playerVeh)) return;
 
             EnsureVehicles(playerVeh, 2);
             SeatGuardsIntoVehicles();
@@ -158,14 +206,13 @@ public class BodyguardSquad : Script
             if (now - lastTaskTime > 600)
             {
                 lastTaskTime = now;
-                foreach (var v in vehicles)
+                foreach (int v in vehicles)
                 {
-                    if (v == null || !v.Exists() || !v.IsAlive) continue;
-                    Ped driver = v.Driver;
-                    if (driver == null || !driver.Exists()) continue;
+                    if (!Function.Call<bool>(Hash.DOES_ENTITY_EXIST, v)) continue;
+                    int driver = Function.Call<int>(Hash.GET_PED_IN_VEHICLE_SEAT, v, -1);
+                    if (driver == 0 || !Function.Call<bool>(Hash.DOES_ENTITY_EXIST, driver)) continue;
 
-                    Function.Call(Hash.TASK_VEHICLE_FOLLOW,
-                        driver.Handle, v.Handle, playerVeh.Handle, 40f, 786603, 6);
+                    Function.Call(Hash.TASK_VEHICLE_FOLLOW, driver, v, playerVeh, 40.0f, 786603, 6);
                 }
             }
         }
@@ -174,109 +221,137 @@ public class BodyguardSquad : Script
             if (now - lastTaskTime > 600)
             {
                 lastTaskTime = now;
-
-                foreach (var ped in guards)
+                foreach (int ped in guards)
                 {
-                    if (ped == null || !ped.Exists() || !ped.IsAlive) continue;
+                    if (!Function.Call<bool>(Hash.DOES_ENTITY_EXIST, ped)) continue;
 
-                    if (ped.IsInVehicle())
+                    if (Function.Call<bool>(Hash.IS_PED_IN_ANY_VEHICLE, ped, false))
                     {
-                        ped.Task.LeaveVehicle();
+                        int v = Function.Call<int>(Hash.GET_VEHICLE_PED_IS_IN, ped, false);
+                        if (v != 0) Function.Call(Hash.TASK_LEAVE_VEHICLE, ped, v, 0);
                         continue;
                     }
 
-                    bool inCombat = Function.Call<bool>(Hash.IS_PED_IN_COMBAT, ped.Handle, 0);
-                    if (!inCombat)
+                    if (!Function.Call<bool>(Hash.IS_PED_IN_COMBAT, ped, 0))
                     {
-                        Function.Call(Hash.TASK_FOLLOW_TO_OFFSET_OF_ENTITY,
-                            ped.Handle, player.Handle, 0f, -2f, 0f, 1.0f, -1, 1.0f, true);
+                        Function.Call(Hash.TASK_FOLLOW_TO_OFFSET_OF_ENTITY, ped, player, 0.0f, -2.0f, 0.0f, 1.0f, -1, 1.0f, true);
                     }
                 }
             }
         }
     }
 
-    private void EnsureVehicles(Vehicle playerVeh, int needed)
+    private void EnsureVehicles(int playerVeh, int needed)
     {
-        vehicles.RemoveAll(v => v == null || !v.Exists() || !v.IsAlive);
+        for (int i = vehicles.Count - 1; i >= 0; i--)
+        {
+            int v = vehicles[i];
+            if (v == 0 || !Function.Call<bool>(Hash.DOES_ENTITY_EXIST, v) ||
+                Function.Call<int>(Hash.GET_ENTITY_HEALTH, v) <= 0)
+            {
+                vehicles.RemoveAt(i);
+            }
+        }
+
         if (vehicles.Count >= needed) return;
-        if (!IsModelReady(vehicleModel)) return;
+        if (!EnsureModelLoaded(vehicleHash)) return;
+
+        Vehicle pv = new Vehicle(playerVeh);
+        Vector3 basePos = pv.Position;
+        float heading = pv.Heading;
+        Vector3 fwd = pv.ForwardVector;
 
         int idx = vehicles.Count;
-        float distBehind = 9f + idx * 8f;
-        Vector3 spawnPos = playerVeh.Position - playerVeh.ForwardVector * distBehind;
-        spawnPos.Z = World.GetGroundHeight(spawnPos) + 0.5f;
+        float backDist = 9.0f + idx * 8.0f;
 
-        Vehicle v = World.CreateVehicle(vehicleModel, spawnPos, playerVeh.Heading);
-        if (v == null || !v.Exists()) return;
+        float x = basePos.X - fwd.X * backDist;
+        float y = basePos.Y - fwd.Y * backDist;
+        float z = basePos.Z;
 
-        v.IsInvincible = true;
-        v.PlaceOnGround();
-        vehicles.Add(v);
+        int vhandle = Function.Call<int>(Hash.CREATE_VEHICLE, (uint)vehicleHash, x, y, z, heading, false, true);
+        if (vhandle == 0 || !Function.Call<bool>(Hash.DOES_ENTITY_EXIST, vhandle)) return;
+
+        Function.Call(Hash.SET_ENTITY_INVINCIBLE, vhandle, true);
+        Function.Call(Hash.SET_VEHICLE_ON_GROUND_PROPERLY, vhandle, 5.0f);
+        vehicles.Add(vhandle);
+        Log("spawned vehicle handle=" + vhandle);
     }
 
     private void SeatGuardsIntoVehicles()
     {
-        VehicleSeat[] seats = new VehicleSeat[]
-        {
-            VehicleSeat.Driver,
-            VehicleSeat.Passenger,
-            VehicleSeat.LeftRear,
-            VehicleSeat.RightRear
-        };
-
+        int[] seats = new int[] { -1, 0, 1, 2 };
         int guardIdx = 0;
-        foreach (var v in vehicles)
-        {
-            if (v == null || !v.Exists()) continue;
 
-            foreach (var seat in seats)
+        foreach (int v in vehicles)
+        {
+            if (!Function.Call<bool>(Hash.DOES_ENTITY_EXIST, v)) continue;
+
+            foreach (int seat in seats)
             {
                 if (guardIdx >= guards.Count) return;
-                if (!v.IsSeatFree(seat)) continue;
 
-                Ped g = guards[guardIdx++];
-                if (g == null || !g.Exists() || !g.IsAlive) continue;
+                int occupant = Function.Call<int>(Hash.GET_PED_IN_VEHICLE_SEAT, v, seat);
+                if (occupant != 0 && Function.Call<bool>(Hash.DOES_ENTITY_EXIST, occupant))
+                    continue;
 
-                if (!g.IsInVehicle(v))
-                    g.SetIntoVehicle(v, seat);
+                int g = guards[guardIdx++];
+                if (!Function.Call<bool>(Hash.DOES_ENTITY_EXIST, g)) continue;
+                if (Function.Call<bool>(Hash.IS_PED_IN_ANY_VEHICLE, g, false)) continue;
+
+                Function.Call(Hash.SET_PED_INTO_VEHICLE, g, v, seat);
             }
         }
     }
 
-    private void EngageEnemies(Ped player)
+    private void TryEngageEnemies(int player)
     {
-        Ped[] nearby = World.GetNearbyPeds(player, EngageRadius);
-
-        foreach (var ped in nearby)
+        try
         {
-            if (ped == null || !ped.Exists() || !ped.IsAlive) continue;
-            if (ped == player) continue;
-            if (guards.Contains(ped)) continue;
+            Ped p = new Ped(player);
+            Ped[] nearby = World.GetNearbyPeds(p.Position, EngageRadius);
 
-            bool hostile = Function.Call<bool>(Hash.IS_PED_IN_COMBAT, ped.Handle, player.Handle);
-
-            if (!hostile)
+            foreach (Ped np in nearby)
             {
-                foreach (var g in guards)
+                if (np == null) continue;
+                int ped = np.Handle;
+                if (ped == 0 || ped == player) continue;
+                if (!Function.Call<bool>(Hash.DOES_ENTITY_EXIST, ped)) continue;
+                if (Function.Call<bool>(Hash.IS_PED_DEAD_OR_DYING, ped, true)) continue;
+                if (guards.Contains(ped)) continue;
+
+                bool hostile = Function.Call<bool>(Hash.IS_PED_IN_COMBAT, ped, player);
+
+                if (!hostile)
                 {
-                    if (g != null && g.Exists() &&
-                        Function.Call<bool>(Hash.IS_PED_IN_COMBAT, ped.Handle, g.Handle))
+                    foreach (int g in guards)
                     {
-                        hostile = true;
-                        break;
+                        if (Function.Call<bool>(Hash.DOES_ENTITY_EXIST, g) &&
+                            Function.Call<bool>(Hash.IS_PED_IN_COMBAT, ped, g))
+                        {
+                            hostile = true;
+                            break;
+                        }
                     }
                 }
+
+                if (!hostile) continue;
+
+                foreach (int g in guards)
+                {
+                    if (!Function.Call<bool>(Hash.DOES_ENTITY_EXIST, g)) continue;
+                    if (Function.Call<bool>(Hash.IS_PED_DEAD_OR_DYING, g, true)) continue;
+                    if (Function.Call<bool>(Hash.IS_PED_IN_COMBAT, g, ped)) continue;
+
+                    Function.Call(Hash.TASK_COMBAT_PED, g, ped, 0, 16);
+                }
             }
-
-            if (!hostile) continue;
-
-            foreach (var g in guards)
+        }
+        catch (Exception ex)
+        {
+            if (!nearbyErrorLogged)
             {
-                if (g == null || !g.Exists() || !g.IsAlive) continue;
-                if (Function.Call<bool>(Hash.IS_PED_IN_COMBAT, g.Handle, ped.Handle)) continue;
-
-                Function.Call(Hash.TASK_COMBAT_PED, g.Handle, ped.Handle, 0, 16);
+                nearbyErrorLogged = true;
+                Log("nearby EX " + ex.GetType().Name + ": " + ex.Message);
             }
         }
     }
