@@ -73,7 +73,7 @@ public class BodyguardSquad : Script
         }
         catch
         {
-            // script thread ko port hiccup se bachao
+            // keep script thread alive on port hiccup
         }
     }
 
@@ -105,9 +105,10 @@ public class BodyguardSquad : Script
 
         ped.Weapons.Give(guardWeapon, 9999, true, true);
 
-        ped.CombatAbility = 2;
-        ped.CombatMovement = 2;
-        ped.CombatRange = 2;
+        // iOS SHVDN build me Combat properties strongly-typed enums hain — native call se set
+        Function.Call(Hash.SET_PED_COMBAT_ABILITY, ped.Handle, 2);
+        Function.Call(Hash.SET_PED_COMBAT_MOVEMENT, ped.Handle, 2);
+        Function.Call(Hash.SET_PED_COMBAT_RANGE, ped.Handle, 2);
 
         uint playerRel = (uint)Game.GenerateHash("PLAYER");
         Function.Call(Hash.SET_PED_RELATIONSHIP_GROUP_HASH, ped.Handle, playerRel);
