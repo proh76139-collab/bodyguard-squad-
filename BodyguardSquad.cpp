@@ -1,8 +1,7 @@
 
 // file: BodyguardSquad.cpp
 // target: GTA V iOS Port (ScriptHookV ASI x64)
-// reverse-pushed native args (SHV stack order), scriptWait(0) yield,
-// F9/Y + touch D-pad/OK controls, 8 invincible SMG Marines + 2-car Granger convoy
+// hardcoded SWAT/COP hashes, A/OK select priority, auto-spawn + menu, 2-car Granger convoy
 
 #include <windows.h>
 #include <stdint.h>
@@ -32,7 +31,7 @@ static inline void pushArg(float v) {
     nativePush64((UINT64)c.u);
 }
 
-// REVERSE push: argN first, arg0 last (ScriptHookV native stack order)
+// Reverse push: argN first, arg0 last (ScriptHookV stack order)
 static void pushAll() {}
 template<typename T, typename... Rest>
 static void pushAll(T first, Rest... rest) {
@@ -54,7 +53,6 @@ static void invokeVoid(UINT64 hash, Args... args) {
     nativeCall();
 }
 
-static const UINT64 N_GET_HASH_KEY                       = 0xD24D37CC275948CCULL;
 static const UINT64 N_PLAYER_PED_ID                      = 0xD80958FC74E988A6ULL;
 static const UINT64 N_DOES_ENTITY_EXIST                  = 0x7239B21A38F536BAULL;
 static const UINT64 N_IS_PED_DEAD_OR_DYING               = 0x3317DEDB88C95BF3ULL;
@@ -71,7 +69,6 @@ static const UINT64 N_SET_ENTITY_AS_MISSION_ENTITY       = 0xDC19C288082E586EULL
 static const UINT64 N_SET_ENTITY_INVINCIBLE              = 0x3882114BDE571AD4ULL;
 static const UINT64 N_SET_ENTITY_HEALTH                  = 0x6B76DC1F3AE6E6A3ULL;
 static const UINT64 N_SET_PED_MAX_HEALTH                 = 0x166E7CF68597D8B5ULL;
-static const UINT64 N_SET_PED_DEFAULT_COMPONENT_VARIATION = 0x45EEE61580806D63ULL;
 static const UINT64 N_GIVE_WEAPON_TO_PED                 = 0xBF0FD6E56C964FCBULL;
 static const UINT64 N_SET_PED_COMBAT_ABILITY             = 0xC7622C0D36B2FDA8ULL;
 static const UINT64 N_SET_PED_COMBAT_MOVEMENT            = 0x4D9CA1009AFBD057ULL;
@@ -115,11 +112,12 @@ static const float GUARD_OFFSETS[GUARD_COUNT][2] = {
     { 0.0f, -3.0f }, { -2.0f, -2.0f }, { -3.0f, 0.0f }, { -2.0f,  2.0f }
 };
 
-static uint32_t PED_HASH   = 0x07F02317u; // s_m_y_marine_01
-static uint32_t VEH_HASH   = 0x9628879Cu; // granger
-static uint32_t WPN_HASH   = 0x2BE6766Bu; // WEAPON_SMG
-static uint32_t REL_PLAYER = 0xF8204EF1u; // PLAYER
-static bool g_hashesResolved = false;
+// Hardcoded base-game hashes (no GET_HASH_KEY)
+static const uint32_t SWAT_HASH = 0x5622B6D0u; // s_m_y_swat_01
+static const uint32_t VEH_HASH  = 0x9628879Cu; // granger
+static const uint32_t WPN_HASH  = 0x2BE6766Bu; // WEAPON_SMG
+static const uint32_t REL_PLAYER = 0xF8204EF1u; // PLAYER
+static const int PED_TYPE_COP   = 26;
 
 static int g_guards[GUARD_COUNT];
 static int g_guardCount = 0;
@@ -134,6 +132,7 @@ static int g_lastNav = 0;
 static bool g_menuOpen = false;
 static int g_menuIndex = 0;
 static int g_pendingAction = 0;
+static bool g_forceSpawn = false;
 
 static volatile bool g_reqToggle = false;
 static volatile bool g_reqUp = false;
@@ -142,21 +141,35 @@ static volatile bool g_reqSelect = false;
 static volatile bool g_reqCancel = false;
 
 static void OnKeyboard(DWORD key, WORD repeats, BYTE scanCode, BOOL isExtended, BOOL isWithAlt, BOOL wasDownBefore, BOOL isUpNow) {
-    (void)repeats; (void)isExtended; (void)isWithAlt;
+    (void)repeats; (void)isExtended; (void)isWithAlt; (void)wasDownBefore;
+    if (isUpNow) return;
 
-    // ignore key release only
-    if (wasDownBefore && isUpNow) return;
-
-    // F9: VK=0x78, scanCode=0x43 | Y: VK=0x59, scanCode=0x15
-    if (key == 'Y' || key == VK_F9 || scanCode == 0x43 || scanCode == 0x15) {
+    // Toggle: Y, F9
+    if (key == 'Y' || key == VK_F9 || scanCode == 0x15 || scanCode == 0x43) {
         g_reqToggle = true;
-    } else if (key == VK_UP || key == 'W' || scanCode == 0x48) {
+        return;
+    }
+    // Up: Up arrow, W
+    if (key == VK_UP || key == 'W' || scanCode == 0x48 || scanCode == 0x11) {
         g_reqUp = true;
-    } else if (key == VK_DOWN || key == 'S' || scanCode == 0x50) {
+        return;
+    }
+    // Down: Down arrow, S
+    if (key == VK_DOWN || key == 'S' || scanCode == 0x50 || scanCode == 0x1F) {
         g_reqDown = true;
-    } else if (key == VK_RETURN || key == VK_SPACE || key == 'F' || scanCode == 0x1C) {
+        return;
+    }
+    // Select / OK / A: Enter, Space, A, E, F, G, Numpad0, Numpad5
+    if (key == VK_RETURN || key == VK_SPACE || key == 'A' || key == 'E' || key == 'F' || key == 'G' ||
+        key == VK_NUMPAD0 || key == VK_NUMPAD5 ||
+        scanCode == 0x1C || scanCode == 0x39 || scanCode == 0x1E || scanCode == 0x12 ||
+        scanCode == 0x21 || scanCode == 0x22 || scanCode == 0x52 || scanCode == 0x4C) {
         g_reqSelect = true;
-    } else if (key == VK_BACK || key == VK_ESCAPE || key == 'B') {
+        return;
+    }
+    // Cancel / B: Backspace, Esc, B, Numpad dot
+    if (key == VK_BACK || key == VK_ESCAPE || key == 'B' || key == VK_DECIMAL ||
+        scanCode == 0x0E || scanCode == 0x01 || scanCode == 0x30 || scanCode == 0x53) {
         g_reqCancel = true;
     }
 }
@@ -165,22 +178,22 @@ static bool controlPressed(int group, int control) {
     return invoke<bool>(N_IS_CONTROL_JUST_PRESSED, group, control);
 }
 
-static bool touchUp() {
+static bool padUp() {
     return controlPressed(0, 27) || controlPressed(0, 172) ||
            controlPressed(2, 27) || controlPressed(2, 172);
 }
 
-static bool touchDown() {
+static bool padDown() {
     return controlPressed(0, 28) || controlPressed(0, 173) ||
            controlPressed(2, 28) || controlPressed(2, 173);
 }
 
-static bool touchSelect() {
+static bool padSelect() {
     return controlPressed(0, 176) || controlPressed(0, 201) || controlPressed(0, 18) ||
            controlPressed(2, 176) || controlPressed(2, 201) || controlPressed(2, 18);
 }
 
-static bool touchCancel() {
+static bool padCancel() {
     return controlPressed(0, 177) || controlPressed(0, 202) ||
            controlPressed(2, 177) || controlPressed(2, 202);
 }
@@ -211,7 +224,6 @@ static void SetupGuard(int ped) {
     invokeVoid(N_SET_ENTITY_INVINCIBLE, ped, true);
     invokeVoid(N_SET_PED_MAX_HEALTH, ped, 200);
     invokeVoid(N_SET_ENTITY_HEALTH, ped, 200, 0);
-    invokeVoid(N_SET_PED_DEFAULT_COMPONENT_VARIATION, ped);
     invokeVoid(N_GIVE_WEAPON_TO_PED, ped, WPN_HASH, 9999, false, true);
 
     invokeVoid(N_SET_PED_COMBAT_ABILITY, ped, 2);
@@ -244,7 +256,7 @@ static void SpawnOneGuard(int player) {
     float y = ppos.y + GUARD_OFFSETS[slot][1];
     float z = ppos.z;
 
-    int ped = invoke<int>(N_CREATE_PED, 4, PED_HASH, x, y, z, phead, false, true);
+    int ped = invoke<int>(N_CREATE_PED, PED_TYPE_COP, SWAT_HASH, x, y, z, phead, false, true);
     if (ped == 0 || !invoke<bool>(N_DOES_ENTITY_EXIST, ped)) return;
 
     SetupGuard(ped);
@@ -371,8 +383,8 @@ static void DrawText(const char* text, float x, float y, float scale, int r, int
 }
 
 static void DrawUI() {
-    invokeVoid(N_DRAW_RECT, 0.035f, 0.04f, 0.018f, 0.025f, 0, 255, 120, 255, 0);
-    DrawText("BODYGUARD: Y / F9 MENU", 0.055f, 0.028f, 0.34f, 180, 255, 180, 255, false, true);
+    invokeVoid(N_DRAW_RECT, 0.035f, 0.045f, 0.018f, 0.025f, 0, 255, 120, 255, 0);
+    DrawText("BODYGUARD: Y/F9 MENU", 0.055f, 0.032f, 0.34f, 180, 255, 180, 255, false, true);
 
     if (!g_menuOpen) return;
 
@@ -383,36 +395,21 @@ static void DrawUI() {
         "Close Menu"
     };
 
-    float cx = 0.22f;
-    float top = 0.26f;
-    invokeVoid(N_DRAW_RECT, cx, top + 0.135f, 0.34f, 0.33f, 0, 0, 0, 205, 0);
-    invokeVoid(N_DRAW_RECT, cx, top, 0.34f, 0.05f, 25, 95, 180, 240, 0);
-    DrawText("BODYGUARD SQUAD", cx, top - 0.016f, 0.46f, 255, 255, 255, 255, true, true);
+    float cx = 0.32f;
+    float top = 0.28f;
+    invokeVoid(N_DRAW_RECT, cx, top + 0.135f, 0.42f, 0.34f, 0, 0, 0, 210, 0);
+    invokeVoid(N_DRAW_RECT, cx, top, 0.42f, 0.05f, 25, 95, 180, 240, 0);
+    DrawText("BODYGUARD SQUAD", cx, top - 0.015f, 0.46f, 255, 255, 255, 255, true, true);
 
     float itemStartY = top + 0.055f;
     for (int i = 0; i < 4; ++i) {
         float ry = itemStartY + i * 0.055f + 0.026f;
         if (i == g_menuIndex)
-            invokeVoid(N_DRAW_RECT, cx, ry, 0.33f, 0.048f, 45, 115, 215, 225, 0);
-        DrawText(items[i], cx - 0.155f, itemStartY + i * 0.055f, 0.36f, 255, 255, 255, 255, false, true);
+            invokeVoid(N_DRAW_RECT, cx, ry, 0.40f, 0.048f, 45, 115, 215, 230, 0);
+        DrawText(items[i], cx - 0.185f, itemStartY + i * 0.055f, 0.36f, 255, 255, 255, 255, false, true);
     }
 
-    DrawText("D-Pad / OK Select", cx, top + 0.285f, 0.30f, 220, 220, 220, 235, true, true);
-}
-
-static void ResolveHashes() {
-    if (g_hashesResolved) return;
-
-    uint32_t hPed = invoke<uint32_t>(N_GET_HASH_KEY, "s_m_y_marine_01");
-    uint32_t hVeh = invoke<uint32_t>(N_GET_HASH_KEY, "granger");
-    uint32_t hWpn = invoke<uint32_t>(N_GET_HASH_KEY, "WEAPON_SMG");
-    uint32_t hRel = invoke<uint32_t>(N_GET_HASH_KEY, "PLAYER");
-
-    PED_HASH   = hPed ? hPed : 0x07F02317u;
-    VEH_HASH   = hVeh ? hVeh : 0x9628879Cu;
-    WPN_HASH   = hWpn ? hWpn : 0x2BE6766Bu;
-    REL_PLAYER = hRel ? hRel : 0xF8204EF1u;
-    g_hashesResolved = true;
+    DrawText("A / OK / Enter Select", cx, top + 0.29f, 0.30f, 220, 220, 220, 240, true, true);
 }
 
 static void ScriptMain() {
@@ -425,31 +422,28 @@ static void ScriptMain() {
                             !invoke<bool>(N_IS_PED_DEAD_OR_DYING, player, true));
 
         if (playerValid) {
-            ResolveHashes();
-
             if (g_groupIndex < 0) {
                 invokeVoid(N_SET_PED_AS_GROUP_LEADER, player, 0);
                 g_groupIndex = invoke<int>(N_GET_PED_GROUP_INDEX, player);
                 if (g_groupIndex < 0) g_groupIndex = 0;
             }
 
-            // Auto-spawn 8 guards after 2 seconds
             MaintainGuards();
-            if (g_guardCount < GUARD_COUNT && now > 2000) {
-                if (invoke<bool>(N_HAS_MODEL_LOADED, PED_HASH)) {
+
+            // Auto-spawn 8 SWAT guards as soon as model loaded
+            if (g_guardCount < GUARD_COUNT && now > 1000) {
+                if (invoke<bool>(N_HAS_MODEL_LOADED, SWAT_HASH)) {
                     if (now - g_lastSpawn > 200) {
                         SpawnOneGuard(player);
                         g_lastSpawn = now;
                     }
                 } else {
-                    invokeVoid(N_REQUEST_MODEL, PED_HASH);
+                    invokeVoid(N_REQUEST_MODEL, SWAT_HASH);
                 }
             }
 
-            // Toggle menu: keyboard F9/Y or controller Y
-            bool padToggle = controlPressed(0, 45) || controlPressed(2, 45);
-            if (padToggle) g_reqToggle = true;
-
+            // Toggle menu: Y/F9 or controller Y (45)
+            if (controlPressed(0, 45) || controlPressed(2, 45)) g_reqToggle = true;
             if (g_reqToggle && now - g_lastToggle > 300) {
                 g_reqToggle = false;
                 g_lastToggle = now;
@@ -457,28 +451,29 @@ static void ScriptMain() {
                 if (g_menuOpen) g_menuIndex = 0;
             }
 
-            // Navigation: keyboard callback OR touch D-pad / OK
+            // Menu navigation — SELECT checked FIRST with priority
             if (g_menuOpen && now - g_lastNav > 150) {
-                bool up = g_reqUp || touchUp();
-                bool down = g_reqDown || touchDown();
-                bool select = g_reqSelect || touchSelect();
-                bool cancel = g_reqCancel || touchCancel();
+                bool select = g_reqSelect || padSelect();
+                bool up = g_reqUp || padUp();
+                bool down = g_reqDown || padDown();
+                bool cancel = g_reqCancel || padCancel();
 
-                if (up) {
-                    g_menuIndex = (g_menuIndex + 3) % 4;
-                    g_lastNav = now;
-                } else if (down) {
-                    g_menuIndex = (g_menuIndex + 1) % 4;
-                    g_lastNav = now;
-                } else if (select) {
+                if (select) {
                     g_pendingAction = g_menuIndex + 1;
                     g_lastNav = now;
                 } else if (cancel) {
                     g_menuOpen = false;
                     g_lastNav = now;
+                } else if (up) {
+                    g_menuIndex = (g_menuIndex + 3) % 4;
+                    g_lastNav = now;
+                } else if (down) {
+                    g_menuIndex = (g_menuIndex + 1) % 4;
+                    g_lastNav = now;
                 }
             }
 
+            // Clear one-shot flags every frame
             g_reqUp = false;
             g_reqDown = false;
             g_reqSelect = false;
@@ -491,21 +486,11 @@ static void ScriptMain() {
 
                 if (act == 1) {
                     ClearGuards();
-                    if (invoke<bool>(N_HAS_MODEL_LOADED, PED_HASH)) {
-                        Vector3 ppos = invoke<Vector3>(N_GET_ENTITY_COORDS, player, true);
-                        float phead = invoke<float>(N_GET_ENTITY_HEADING, player);
-                        for (int i = 0; i < GUARD_COUNT; ++i) {
-                            int ped = invoke<int>(N_CREATE_PED, 4, PED_HASH,
-                                ppos.x + GUARD_OFFSETS[i][0],
-                                ppos.y + GUARD_OFFSETS[i][1],
-                                ppos.z, phead, false, true);
-                            if (ped != 0 && invoke<bool>(N_DOES_ENTITY_EXIST, ped)) {
-                                SetupGuard(ped);
-                                g_guards[g_guardCount++] = ped;
-                            }
-                        }
+                    invokeVoid(N_REQUEST_MODEL, SWAT_HASH);
+                    if (invoke<bool>(N_HAS_MODEL_LOADED, SWAT_HASH)) {
+                        for (int i = 0; i < GUARD_COUNT; ++i) SpawnOneGuard(player);
                     } else {
-                        invokeVoid(N_REQUEST_MODEL, PED_HASH);
+                        g_forceSpawn = true;
                     }
                     g_menuOpen = false;
                 } else if (act == 2) {
@@ -544,6 +529,11 @@ static void ScriptMain() {
                 } else if (act == 4) {
                     g_menuOpen = false;
                 }
+            }
+
+            if (g_forceSpawn && invoke<bool>(N_HAS_MODEL_LOADED, SWAT_HASH)) {
+                for (int i = 0; i < GUARD_COUNT; ++i) SpawnOneGuard(player);
+                g_forceSpawn = false;
             }
 
             HandleFollowAndVehicles(player, now);
