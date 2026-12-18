@@ -1,7 +1,7 @@
 // file: BodyguardSquad.cpp
 // target: GTA V iOS Port (ScriptHookV ASI, x64)
-// self-contained: dynamically resolves ScriptHookV exports, zero external SDK headers/libs
-// 8 invincible SMG Marines, group follow, 2-car Granger convoy, engage hostiles, debug log
+// self-contained, dynamic ScriptHookV exports, no SDK headers/libs
+// 8 invincible SMG Marines, group follow, 2-car Granger convoy, engage hostiles
 
 #include <windows.h>
 #include <stdint.h>
@@ -17,12 +17,14 @@ typedef void (*fn_nativePush64)(UINT64);
 typedef UINT64* (*fn_nativeCall)();
 typedef void (*fn_scriptRegister)(HMODULE, void (*)());
 typedef void (*fn_scriptUnregister)(HMODULE);
+typedef int  (*fn_worldGetAllPeds)(int*, int);
 
-static fn_nativeInit      pNativeInit = nullptr;
-static fn_nativePush64    pNativePush64 = nullptr;
-static fn_nativeCall      pNativeCall = nullptr;
-static fn_scriptRegister  pScriptRegister = nullptr;
+static fn_nativeInit       pNativeInit = nullptr;
+static fn_nativePush64     pNativePush64 = nullptr;
+static fn_nativeCall       pNativeCall = nullptr;
+static fn_scriptRegister   pScriptRegister = nullptr;
 static fn_scriptUnregister pScriptUnregister = nullptr;
+static fn_worldGetAllPeds  pWorldGetAllPeds = nullptr;
 static HMODULE g_hModule = nullptr;
 
 static void Log(const char* msg) {
@@ -40,6 +42,8 @@ static inline void pushArg(UINT64 v) { pNativePush64(v); }
 static inline void pushArg(int v) { pNativePush64((UINT64)(int64_t)v); }
 static inline void pushArg(unsigned int v) { pNativePush64((UINT64)v); }
 static inline void pushArg(bool v) { pNativePush64(v ? 1ULL : 0ULL); }
+static inline void pushArg(const char* v) { pNativePush64((UINT64)(uintptr_t)v); }
+static inline void pushArg(int* v) { pNativePush64((UINT64)(uintptr_t)v); }
 static inline void pushArg(float v) {
     uint32_t bits = 0;
     memcpy(&bits, &v, sizeof(bits));
@@ -62,7 +66,7 @@ static void invokeVoid(UINT64 hash, Args... args) {
     pNativeCall();
 }
 
-// Native hashes (GTA V 1.0 / b1604+ / b2189+ / b3095)
+// Native hashes
 static const UINT64 N_WAIT                             = 0x4EDE34FBADD967A6ULL;
 static const UINT64 N_GET_HASH_KEY                     = 0xD24D37CC275948CCULL;
 static const UINT64 N_PLAYER_PED_ID                    = 0xD80958FC74E988A6ULL;
@@ -270,14 +274,24 @@ static void handleFollowAndVehicles(int player, int now) {
 }
 
 static void engageEnemies(int player) {
-    int nearbyPeds[2048];
-    memset(nearbyPeds, 0, sizeof(nearbyPeds));
-    int count = invoke<int>(N_GET_PED_NEARBY_PEDS, player, nearbyPeds, -1);
+    int allPeds[1024];
+    int count = 0;
+
+    if (pWorldGetAllPeds) {
+        count = pWorldGetAllPeds(allPeds, 1024);
+    } else {
+        int nearbyPeds[2048];
+        memset(nearbyPeds, 0, sizeof(nearbyPeds));
+        count = invoke<int>(N_GET_PED_NEARBY_PEDS, player, nearbyPeds, -1, 0);
+        if (count > 1024) count = 1024;
+        for (int i = 0; i < count; ++i) allPeds[i] = nearbyPeds[i * 2];
+    }
+
     if (count <= 0) return;
-    if (count > 1024) count = 1024;
+    Vector3 ppos = invoke<Vector3>(N_GET_ENTITY_COORDS, player, true);
 
     for (int i = 0; i < count; ++i) {
-        int ped = nearbyPeds[i * 2];
+        int ped = allPeds[i];
         if (ped == 0 || ped == player) continue;
         if (!invoke<bool>(N_DOES_ENTITY_EXIST, ped)) continue;
         if (invoke<bool>(N_IS_PED_DEAD_OR_DYING, ped, true)) continue;
@@ -285,6 +299,14 @@ static void engageEnemies(int player) {
         bool isGuard = false;
         for (int g : g_guards) if (g == ped) { isGuard = true; break; }
         if (isGuard) continue;
+
+        if (pWorldGetAllPeds) {
+            Vector3 pos = invoke<Vector3>(N_GET_ENTITY_COORDS, ped, true);
+            float dx = pos.x - ppos.x;
+            float dy = pos.y - ppos.y;
+            float dz = pos.z - ppos.z;
+            if (dx * dx + dy * dy + dz * dz > ENGAGE_RADIUS * ENGAGE_RADIUS) continue;
+        }
 
         bool hostile = invoke<bool>(N_IS_PED_IN_COMBAT, ped, player);
         if (!hostile) {
@@ -368,6 +390,7 @@ BOOL APIENTRY DllMain(HMODULE hInstance, DWORD reason, LPVOID lpReserved) {
                 pNativeCall = (fn_nativeCall)GetProcAddress(shv, "nativeCall");
                 pScriptRegister = (fn_scriptRegister)GetProcAddress(shv, "scriptRegister");
                 pScriptUnregister = (fn_scriptUnregister)GetProcAddress(shv, "scriptUnregister");
+                pWorldGetAllPeds = (fn_worldGetAllPeds)GetProcAddress(shv, "worldGetAllPeds");
 
                 if (!pNativeInit || !pNativePush64 || !pNativeCall || !pScriptRegister) {
                     Log("ERROR: ScriptHookV exports missing");
