@@ -1,0 +1,7 @@
+LIBRARY ScriptHookV.dll
+EXPORTS
+    nativeInit
+    nativePush64
+    nativeCall
+    scriptRegister
+    scriptUnregister
