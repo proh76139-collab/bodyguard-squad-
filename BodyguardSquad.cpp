@@ -1,8 +1,8 @@
 
 // file: BodyguardSquad.cpp
 // target: GTA V iOS Port (ScriptHookV ASI x64)
-// no CRT, no user32/GetAsyncKeyState — uses ScriptHookV keyboardHandlerRegister
-// Y / F9 / controller Y opens menu; auto-spawns 8 invincible SMG Marines + 2 Granger convoy
+// reverse-push native args, scriptWait(0) fiber yield, no user32/CRT dependency issues
+// auto-spawns 8 invincible SMG Marines + 2-car Granger convoy; Y / F9 / controller Y menu
 
 #include <windows.h>
 #include <stdint.h>
@@ -15,6 +15,7 @@ extern "C" {
     __declspec(dllimport) UINT64* nativeCall();
     __declspec(dllimport) void scriptRegister(HMODULE hModule, void (*func)());
     __declspec(dllimport) void scriptUnregister(HMODULE hModule);
+    __declspec(dllimport) void scriptWait(DWORD waitTime);
     __declspec(dllimport) void keyboardHandlerRegister(void (*func)(DWORD, WORD, BYTE, BOOL, BOOL, BOOL, BOOL));
     __declspec(dllimport) void keyboardHandlerUnregister(void (*func)(DWORD, WORD, BYTE, BOOL, BOOL, BOOL, BOOL));
 }
@@ -31,23 +32,28 @@ static inline void pushArg(float v) {
     nativePush64((UINT64)c.u);
 }
 
+static void pushAll() {}
+
+template<typename T, typename... Rest>
+static void pushAll(T first, Rest... rest) {
+    pushAll(rest...);
+    pushArg(first);
+}
+
 template<typename T, typename... Args>
 static T invoke(UINT64 hash, Args... args) {
     nativeInit(hash);
-    int d[] = { 0, (pushArg(args), 0)... };
-    (void)d;
+    pushAll(args...);
     return *(T*)nativeCall();
 }
 
 template<typename... Args>
 static void invokeVoid(UINT64 hash, Args... args) {
     nativeInit(hash);
-    int d[] = { 0, (pushArg(args), 0)... };
-    (void)d;
+    pushAll(args...);
     nativeCall();
 }
 
-static const UINT64 N_WAIT                               = 0x4EDE34FBADD967A6ULL;
 static const UINT64 N_PLAYER_PED_ID                      = 0xD80958FC74E988A6ULL;
 static const UINT64 N_DOES_ENTITY_EXIST                  = 0x7239B21A38F536BAULL;
 static const UINT64 N_IS_PED_DEAD_OR_DYING               = 0x3317DEDB88C95BF3ULL;
@@ -107,7 +113,6 @@ static const float GUARD_OFFSETS[GUARD_COUNT][2] = {
     { 0.0f, -3.0f }, { -2.0f, -2.0f }, { -3.0f, 0.0f }, { -2.0f,  2.0f }
 };
 
-// Correct 32-bit joaat hashes
 static const uint32_t PED_HASH   = 0x705E61F2u; // s_m_y_marine_01
 static const uint32_t VEH_HASH   = 0x9628879Cu; // granger
 static const uint32_t WPN_HASH   = 0x2BE6766Bu; // WEAPON_SMG
@@ -239,7 +244,7 @@ static void SeatGuards() {
     }
 }
 
-static void EnsureVehicles(int playerVeh, int needed, int now) {
+static void EnsureVehicles(int playerVeh, int needed) {
     for (int i = 0; i < g_vehicleCount; ) {
         int v = g_vehicles[i];
         if (v == 0 || !invoke<bool>(N_DOES_ENTITY_EXIST, v) ||
@@ -269,7 +274,6 @@ static void EnsureVehicles(int playerVeh, int needed, int now) {
     invokeVoid(N_SET_ENTITY_INVINCIBLE, v, true);
     invokeVoid(N_SET_VEHICLE_ON_GROUND_PROPERLY, v, 5.0f);
     g_vehicles[g_vehicleCount++] = v;
-    (void)now;
 }
 
 static void HandleFollowAndVehicles(int player, int now) {
@@ -279,7 +283,7 @@ static void HandleFollowAndVehicles(int player, int now) {
         int playerVeh = invoke<int>(N_GET_VEHICLE_PED_IS_IN, player, false);
         if (playerVeh == 0 || !invoke<bool>(N_DOES_ENTITY_EXIST, playerVeh)) return;
 
-        EnsureVehicles(playerVeh, 2, now);
+        EnsureVehicles(playerVeh, 2);
         SeatGuards();
 
         if (now - g_lastTask > 600) {
@@ -336,7 +340,6 @@ static void DrawText(const char* text, float x, float y, float scale, int r, int
 }
 
 static void DrawUI() {
-    // Green alive indicator box top-left + text
     invokeVoid(N_DRAW_RECT, 0.025f, 0.03f, 0.015f, 0.025f, 0, 255, 120, 255, 0);
     DrawText("BODYGUARD: Y MENU", 0.04f, 0.02f, 0.30f, 180, 255, 180, 255, false, true);
 
@@ -382,7 +385,6 @@ static void ScriptMain() {
                 if (g_groupIndex < 0) g_groupIndex = 0;
             }
 
-            // Auto-spawn 8 guards, non-blocking, after timer 2000ms
             MaintainGuards();
             if (g_guardCount < GUARD_COUNT && now > 2000) {
                 if (invoke<bool>(N_HAS_MODEL_LOADED, PED_HASH)) {
@@ -395,13 +397,11 @@ static void ScriptMain() {
                 }
             }
 
-            // Controller Y (control 45) toggle
             if (invoke<bool>(N_IS_CONTROL_JUST_PRESSED, 0, 45) ||
                 invoke<bool>(N_IS_CONTROL_JUST_PRESSED, 2, 45)) {
                 g_reqToggle = true;
             }
 
-            // Process keyboard/touch callbacks
             if (g_reqToggle && now - g_lastToggle > 250) {
                 g_reqToggle = false;
                 g_lastToggle = now;
@@ -497,7 +497,7 @@ static void ScriptMain() {
         }
 
         DrawUI();
-        invokeVoid(N_WAIT, 0);
+        scriptWait(0);
     }
 }
 
