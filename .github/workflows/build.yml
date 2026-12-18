@@ -1,4 +1,3 @@
-
 name: build-asi
 
 on:
@@ -22,7 +21,7 @@ jobs:
 
       - name: Compile ASI
         shell: cmd
-        run: cl /nologo /LD /O2 /Oi /GS- /NODEFAULTLIB /ENTRY:DllMain BodyguardSquad.cpp ScriptHookV.lib /Fe:BodyguardSquad.asi
+        run: cl /nologo /LD /MT /O2 /DNDEBUG BodyguardSquad.cpp ScriptHookV.lib /Fe:BodyguardSquad.asi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
