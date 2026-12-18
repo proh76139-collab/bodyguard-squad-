@@ -5,3 +5,5 @@ EXPORTS
     nativeCall
     scriptRegister
     scriptUnregister
+    keyboardHandlerRegister
+    keyboardHandlerUnregister
