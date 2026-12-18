@@ -25,10 +25,10 @@ public class BodyguardSquad : Script
 
     public BodyguardSquad()
     {
-        guardModelHash  = Function.Call<uint>(Hash.GET_HASH_KEY, "s_m_y_marine_01");
+        guardModelHash = Function.Call<uint>(Hash.GET_HASH_KEY, "s_m_y_marine_01");
         vehicleModelHash = Function.Call<uint>(Hash.GET_HASH_KEY, "granger");
-        weaponHash      = Function.Call<uint>(Hash.GET_HASH_KEY, "WEAPON_SMG");
-        playerRelHash   = Function.Call<uint>(Hash.GET_HASH_KEY, "PLAYER");
+        weaponHash = Function.Call<uint>(Hash.GET_HASH_KEY, "WEAPON_SMG");
+        playerRelHash = Function.Call<uint>(Hash.GET_HASH_KEY, "PLAYER");
 
         Tick += OnTick;
         Interval = 0;
@@ -39,7 +39,7 @@ public class BodyguardSquad : Script
         if (Game.IsLoading) return;
 
         int now = Function.Call<int>(Hash.GET_GAME_TIMER);
-        if (now < 5000) return; // load/cutscene settle hone do
+        if (now < 5000) return;
 
         int player = Function.Call<int>(Hash.PLAYER_PED_ID);
         if (player == 0) return;
@@ -53,7 +53,6 @@ public class BodyguardSquad : Script
             if (groupIndex < 0) groupIndex = 0;
         }
 
-        // Har 3 second dead guards clean + refill
         if (now - lastRespawnTime > 3000)
         {
             lastRespawnTime = now;
@@ -63,7 +62,6 @@ public class BodyguardSquad : Script
                 Function.Call<bool>(Hash.IS_PED_DEAD_OR_DYING, h, true));
         }
 
-        // Non-blocking staged spawn: 1 guard per 100ms
         if (guards.Count < GuardCount && now - lastSpawnStep > 100)
         {
             lastSpawnStep = now;
@@ -80,7 +78,7 @@ public class BodyguardSquad : Script
         if (!Function.Call<bool>(Hash.HAS_MODEL_LOADED, guardModelHash))
         {
             Function.Call(Hash.REQUEST_MODEL, guardModelHash);
-            return; // next tick check karega, Wait() nahi
+            return;
         }
 
         Vector3 ppos = Function.Call<Vector3>(Hash.GET_ENTITY_COORDS, player, true);
@@ -212,7 +210,7 @@ public class BodyguardSquad : Script
         if (!Function.Call<bool>(Hash.HAS_MODEL_LOADED, vehicleModelHash))
         {
             Function.Call(Hash.REQUEST_MODEL, vehicleModelHash);
-            return; // non-blocking
+            return;
         }
 
         Vector3 basePos = Function.Call<Vector3>(Hash.GET_ENTITY_COORDS, playerVeh, true);
