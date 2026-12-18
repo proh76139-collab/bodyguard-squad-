@@ -1,4 +1,4 @@
-name: build-dll
+name: build-asi
 
 on:
   push:
@@ -10,24 +10,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch ScriptHookVDotNet v3
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path lib | Out-Null
-          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/scripthookvdotnet/scripthookvdotnet-nightly/releases/latest" -Headers @{ "User-Agent" = "github-actions" }
-          $asset = $release.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1
-          if (-not $asset) { throw "No SHVDN zip found" }
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile shvdn.zip
-          Expand-Archive -Path shvdn.zip -DestinationPath shvdn -Force
-          $dll = Get-ChildItem -Path shvdn -Recurse -Filter "ScriptHookVDotNet3.dll" | Select-Object -First 1
-          if (-not $dll) { throw "ScriptHookVDotNet3.dll not found" }
-          Copy-Item $dll.FullName -Destination "lib\ScriptHookVDotNet3.dll"
+      - name: Setup MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
-      - name: Build
-        run: dotnet build BodyguardSquad.csproj -c Release
+      - name: Compile ASI
+        shell: cmd
+        run: cl /nologo /LD /EHsc /O2 /MT /DNDEBUG BodyguardSquad.cpp /Fe:BodyguardSquad.asi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BodyguardSquad-dll
-          path: bin/Release/net48/BodyguardSquad.dll
+          name: BodyguardSquad-asi
+          path: BodyguardSquad.asi
