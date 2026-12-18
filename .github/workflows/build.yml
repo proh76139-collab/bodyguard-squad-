@@ -2,24 +2,25 @@ name: build-dll
 
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: windows-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Fetch ScriptHookVDotNet v3
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path lib | Out-Null
-          $url = "https://github.com/scripthookvdotnet/scripthookvdotnet-nightly/releases/latest/download/ScriptHookVDotNet.v3.zip"
-          Invoke-WebRequest -Uri $url -OutFile shvdn.zip
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/scripthookvdotnet/scripthookvdotnet-nightly/releases/latest" -Headers @{ "User-Agent" = "github-actions" }
+          $asset = $release.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1
+          if (-not $asset) { throw "No SHVDN zip found" }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile shvdn.zip
           Expand-Archive -Path shvdn.zip -DestinationPath shvdn -Force
           $dll = Get-ChildItem -Path shvdn -Recurse -Filter "ScriptHookVDotNet3.dll" | Select-Object -First 1
+          if (-not $dll) { throw "ScriptHookVDotNet3.dll not found" }
           Copy-Item $dll.FullName -Destination "lib\ScriptHookVDotNet3.dll"
 
       - name: Build
