@@ -1,8 +1,8 @@
 
 // file: BodyguardSquad.cpp
-// target: GTA V iOS Port (ScriptHookV ASI x64) — v11
-// forward push FIFO, up/down includes move controls 30/31/32/33,
-// no HAS_MODEL_LOADED gate, candidate model fallback + runtime GET_HASH_KEY
+// target: GTA V iOS Port (ScriptHookV ASI x64) — v12
+// forward FIFO push; candidates: player model -> freemode -> cop -> swat;
+// any D-pad direction cycles menu; full hex R: return handle on HUD
 
 #include <windows.h>
 #include <stdint.h>
@@ -32,7 +32,6 @@ static inline void pushArg(float v) {
     nativePush64((UINT64)c.u);
 }
 
-// FORWARD push (FIFO): arg0 first, argN last
 static void pushAll() {}
 template<typename T, typename... Rest>
 static void pushAll(T first, Rest... rest) {
@@ -55,6 +54,7 @@ static void invokeVoid(UINT64 hash, Args... args) {
 }
 
 static const UINT64 N_GET_HASH_KEY                       = 0xD24D37CC275948CCULL;
+static const UINT64 N_GET_ENTITY_MODEL                   = 0x9F47B058362C84B5ULL;
 static const UINT64 N_PLAYER_PED_ID                      = 0xD80958FC74E988A6ULL;
 static const UINT64 N_DOES_ENTITY_EXIST                  = 0x7239B21A38F536BAULL;
 static const UINT64 N_IS_PED_DEAD_OR_DYING               = 0x3317DEDB88C95BF3ULL;
@@ -118,8 +118,8 @@ static const uint32_t VEH_HASH   = 0x9628879Cu; // granger
 static const uint32_t WPN_HASH   = 0x2BE6766Bu; // WEAPON_SMG
 static const uint32_t REL_PLAYER = 0xF8204EF1u; // PLAYER
 
-static uint32_t g_candidates[3];
-static int g_candidateCount = 3;
+static uint32_t g_candidates[4];
+static int g_candidateCount = 4;
 static int g_candidateIndex = 0;
 static int g_candidateStart = 0;
 
@@ -142,6 +142,8 @@ static int g_pendingAction = 0;
 static volatile bool g_reqToggle = false;
 static volatile bool g_reqUp = false;
 static volatile bool g_reqDown = false;
+static volatile bool g_reqLeft = false;
+static volatile bool g_reqRight = false;
 static volatile bool g_reqSelect = false;
 static volatile bool g_reqCancel = false;
 
@@ -152,11 +154,17 @@ static void OnKeyboard(DWORD key, WORD repeats, BYTE scanCode, BOOL isExtended, 
     if (key == 'Y' || key == VK_F9 || scanCode == 0x15 || scanCode == 0x43) {
         g_reqToggle = true; return;
     }
-    if (key == VK_UP || key == 'W' || scanCode == 0x48 || scanCode == 0x11) {
+    if (key == VK_UP || key == 'W' || key == VK_NUMPAD8 || scanCode == 0x48 || scanCode == 0x11) {
         g_reqUp = true; return;
     }
-    if (key == VK_DOWN || key == 'S' || scanCode == 0x50 || scanCode == 0x1F) {
+    if (key == VK_DOWN || key == 'S' || key == VK_NUMPAD2 || scanCode == 0x50 || scanCode == 0x1F) {
         g_reqDown = true; return;
+    }
+    if (key == VK_LEFT || key == VK_NUMPAD4 || scanCode == 0x4B) {
+        g_reqLeft = true; return;
+    }
+    if (key == VK_RIGHT || key == VK_NUMPAD6 || scanCode == 0x4D) {
+        g_reqRight = true; return;
     }
     if (key == VK_RETURN || key == VK_SPACE || key == 'A' || key == 'E' || key == 'F' ||
         key == VK_NUMPAD0 || key == VK_NUMPAD5 ||
@@ -174,26 +182,25 @@ static bool controlPressed(int group, int control) {
     return invoke<bool>(N_IS_CONTROL_JUST_PRESSED, group, control);
 }
 
-// Touch D-pad sends move controls (30/31/32/33) and/or frontend (172/173)
-static bool padUp() {
-    return controlPressed(0, 27) || controlPressed(0, 172) ||
-           controlPressed(0, 30) || controlPressed(0, 32) ||
-           controlPressed(2, 27) || controlPressed(2, 172) ||
-           controlPressed(2, 30) || controlPressed(2, 32);
+static bool anyControl(int c) {
+    return controlPressed(0, c) || controlPressed(1, c) || controlPressed(2, c);
 }
-static bool padDown() {
-    return controlPressed(0, 28) || controlPressed(0, 173) ||
-           controlPressed(0, 31) || controlPressed(0, 33) ||
-           controlPressed(2, 28) || controlPressed(2, 173) ||
-           controlPressed(2, 31) || controlPressed(2, 33);
+
+static bool padPrev() {
+    return g_reqUp || g_reqLeft ||
+           anyControl(27) || anyControl(172) || anyControl(30) || anyControl(32) ||
+           anyControl(34);
+}
+static bool padNext() {
+    return g_reqDown || g_reqRight ||
+           anyControl(28) || anyControl(173) || anyControl(31) || anyControl(33) ||
+           anyControl(35);
 }
 static bool padSelect() {
-    return controlPressed(0, 176) || controlPressed(0, 201) || controlPressed(0, 18) ||
-           controlPressed(2, 176) || controlPressed(2, 201) || controlPressed(2, 18);
+    return g_reqSelect || anyControl(176) || anyControl(201) || anyControl(18);
 }
 static bool padCancel() {
-    return controlPressed(0, 177) || controlPressed(0, 202) ||
-           controlPressed(2, 177) || controlPressed(2, 202);
+    return g_reqCancel || anyControl(177) || anyControl(202);
 }
 
 static void RemoveGuardAt(int idx) {
@@ -263,7 +270,7 @@ static void SpawnOneGuard(int player, int now) {
     g_lastReturn = ped;
     if (ped == 0) {
         if (g_candidateStart == 0) g_candidateStart = now;
-        else if (now - g_candidateStart > 1800) {
+        else if (now - g_candidateStart > 1200) {
             g_candidateIndex = (g_candidateIndex + 1) % g_candidateCount;
             g_candidateStart = now;
         }
@@ -365,7 +372,6 @@ static void MaintainGuards() {
         bool dead = exists && invoke<bool>(N_IS_PED_DEAD_OR_DYING, g, true);
 
         if (!exists && !g_guardSetupDone[i]) {
-            // still waiting for entity registration
             ++i;
             continue;
         }
@@ -395,23 +401,31 @@ static void DrawText(const char* text, float x, float y, float scale, int r, int
     invokeVoid(N_END_TEXT_COMMAND_DISPLAY_TEXT, x, y);
 }
 
+static void AppendHex8(char* buf, int& idx, uint32_t v) {
+    const char* hex = "0123456789ABCDEF";
+    for (int shift = 28; shift >= 0; shift -= 4)
+        buf[idx++] = hex[(v >> shift) & 0xF];
+}
+
 static void DrawUI() {
     float hy = 0.25f;
     invokeVoid(N_DRAW_RECT, 0.04f, hy + 0.015f, 0.02f, 0.03f, 0, 255, 120, 255, 0);
 
-    char status[48];
+    char status[80];
     int idx = 0;
+    status[idx++] = 'B'; status[idx++] = 'G'; status[idx++] = ' ';
     status[idx++] = 'G'; status[idx++] = ':';
     status[idx++] = (char)('0' + (g_guardCount % 10));
     status[idx++] = '/'; status[idx++] = '8';
     status[idx++] = ' '; status[idx++] = 'C'; status[idx++] = ':';
     status[idx++] = (char)('0' + g_candidateIndex);
     status[idx++] = ' '; status[idx++] = 'R'; status[idx++] = ':';
-    status[idx++] = (char)('0' + ((g_lastReturn % 10 + 10) % 10));
-    status[idx++] = ' '; status[idx++] = 'v'; status[idx++] = '1'; status[idx++] = '1';
+    AppendHex8(status, idx, (uint32_t)g_lastReturn);
+    status[idx++] = ' ';
+    status[idx++] = 'v'; status[idx++] = '1'; status[idx++] = '2';
     status[idx] = 0;
 
-    DrawText(status, 0.065f, hy, 0.34f, 180, 255, 180, 255, false, true);
+    DrawText(status, 0.065f, hy, 0.32f, 180, 255, 180, 255, false, true);
 
     if (!g_menuOpen) return;
 
@@ -435,23 +449,23 @@ static void DrawUI() {
             invokeVoid(N_DRAW_RECT, cx, ry, 0.36f, 0.044f, 45, 115, 215, 230, 0);
         DrawText(items[i], cx - 0.17f, itemStartY + i * 0.052f, 0.30f, 255, 255, 255, 255, false, true);
     }
-    DrawText("A / OK / Enter Select", cx, top + 0.275f, 0.26f, 220, 220, 220, 240, true, true);
+    DrawText("D-PAD / OK Select", cx, top + 0.275f, 0.26f, 220, 220, 220, 240, true, true);
 }
 
 static void ScriptMain() {
-    // Build candidate hashes at runtime (fallback to known values if GET_HASH_KEY returns 0)
-    uint32_t h1 = invoke<uint32_t>(N_GET_HASH_KEY, "mp_m_freemode_01");
-    uint32_t h2 = invoke<uint32_t>(N_GET_HASH_KEY, "s_m_y_cop_01");
-    uint32_t h3 = invoke<uint32_t>(N_GET_HASH_KEY, "s_m_y_swat_01");
-    if (h1 == 0) h1 = 0x705E61F2u;
-    if (h2 == 0) h2 = 0x5983472Fu;
-    if (h3 == 0) h3 = 0x1D073A89u;
-    g_candidates[0] = h1;
-    g_candidates[1] = h2;
-    g_candidates[2] = h3;
-    g_candidateCount = 3;
+    // candidates: player model, freemode, cop, swat
+    uint32_t hFree = invoke<uint32_t>(N_GET_HASH_KEY, "mp_m_freemode_01");
+    uint32_t hCop  = invoke<uint32_t>(N_GET_HASH_KEY, "s_m_y_cop_01");
+    uint32_t hSwat = invoke<uint32_t>(N_GET_HASH_KEY, "s_m_y_swat_01");
+    if (hFree == 0) hFree = 0x705E61F2u;
+    if (hCop  == 0) hCop  = 0x5983472Fu;
+    if (hSwat == 0) hSwat = 0x1D073A89u;
 
-    invokeVoid(N_REQUEST_MODEL, g_candidates[0]);
+    g_candidates[0] = 0;
+    g_candidates[1] = hFree;
+    g_candidates[2] = hCop;
+    g_candidates[3] = hSwat;
+    g_candidateCount = 4;
 
     while (true) {
         DrawUI();
@@ -464,6 +478,11 @@ static void ScriptMain() {
                             !invoke<bool>(N_IS_PED_DEAD_OR_DYING, player, true));
 
         if (playerValid) {
+            if (g_candidates[0] == 0) {
+                uint32_t pm = invoke<uint32_t>(N_GET_ENTITY_MODEL, player);
+                if (pm != 0) g_candidates[0] = pm;
+            }
+
             if (g_groupIndex < 0) {
                 invokeVoid(N_SET_PED_AS_GROUP_LEADER, player, 0);
                 g_groupIndex = invoke<int>(N_GET_PED_GROUP_INDEX, player);
@@ -472,8 +491,11 @@ static void ScriptMain() {
 
             MaintainGuards();
 
-            // Direct spawn attempt every 400ms, no HAS_MODEL_LOADED gate
-            if (g_guardCount < GUARD_COUNT && now > 500 && now - g_lastSpawn > 400) {
+            // Request current candidate every frame for faster loading
+            if (g_candidates[g_candidateIndex] != 0)
+                invokeVoid(N_REQUEST_MODEL, g_candidates[g_candidateIndex]);
+
+            if (g_guardCount < GUARD_COUNT && now > 500 && now - g_lastSpawn > 350) {
                 SpawnOneGuard(player, now);
                 g_lastSpawn = now;
             }
@@ -486,18 +508,19 @@ static void ScriptMain() {
                 if (g_menuOpen) g_menuIndex = 0;
             }
 
-            if (g_menuOpen && now - g_lastNav > 150) {
-                bool select = g_reqSelect || padSelect();
-                bool up = g_reqUp || padUp();
-                bool down = g_reqDown || padDown();
-                bool cancel = g_reqCancel || padCancel();
+            if (g_menuOpen && now - g_lastNav > 120) {
+                bool select = padSelect();
+                bool prev = padPrev();
+                bool next = padNext();
+                bool cancel = padCancel();
                 if (select) { g_pendingAction = g_menuIndex + 1; g_lastNav = now; }
                 else if (cancel) { g_menuOpen = false; g_lastNav = now; }
-                else if (up) { g_menuIndex = (g_menuIndex + 3) % 4; g_lastNav = now; }
-                else if (down) { g_menuIndex = (g_menuIndex + 1) % 4; g_lastNav = now; }
+                else if (prev) { g_menuIndex = (g_menuIndex + 3) % 4; g_lastNav = now; }
+                else if (next) { g_menuIndex = (g_menuIndex + 1) % 4; g_lastNav = now; }
             }
 
-            g_reqUp = false; g_reqDown = false; g_reqSelect = false; g_reqCancel = false;
+            g_reqUp = false; g_reqDown = false; g_reqLeft = false; g_reqRight = false;
+            g_reqSelect = false; g_reqCancel = false;
 
             if (g_pendingAction != 0) {
                 int act = g_pendingAction;
