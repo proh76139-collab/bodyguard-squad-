@@ -1,9 +1,8 @@
 
 // file: BodyguardSquad.cpp
-// target: GTA V iOS Port (ScriptHookV ASI x64) — v18
-// FIX: weapon equipped in hand (equipNow=true + SET_CURRENT_PED_WEAPON),
-// squad vehicles wait for HAS_MODEL_LOADED, guards keep foot-follow until cars ready,
-// proper seating + TASK_VEHICLE_FOLLOW, weapon re-asserted when on foot
+// target: GTA V iOS Port (ScriptHookV ASI x64) — v19
+// guards fight: blocking=false, alwaysFight=46 true, EngageEnemies via GET_PED_NEARBY_PEDS
+// cars spawn: no HAS_MODEL_LOADED gate, retry CREATE_VEHICLE, fallback = player vehicle model
 
 #include <windows.h>
 #include <stdint.h>
@@ -54,12 +53,12 @@ static void invokeVoid(UINT64 hash, Args... args) {
     nativeCall();
 }
 
+static const UINT64 N_GET_ENTITY_MODEL                   = 0x9F47B058362C84B5ULL;
 static const UINT64 N_PLAYER_PED_ID                      = 0xD80958FC74E988A6ULL;
 static const UINT64 N_DOES_ENTITY_EXIST                  = 0x7239B21A38F536BAULL;
 static const UINT64 N_IS_PED_DEAD_OR_DYING               = 0x3317DEDB88C95BF3ULL;
 static const UINT64 N_GET_GAME_TIMER                     = 0x9CD27B0045628463ULL;
 static const UINT64 N_REQUEST_MODEL                      = 0x963D27A58DF860ACULL;
-static const UINT64 N_HAS_MODEL_LOADED                   = 0x98A4EB5D89A0C952ULL;
 static const UINT64 N_GET_ENTITY_COORDS                  = 0x3FEF770D40960D5AULL;
 static const UINT64 N_GET_ENTITY_HEADING                 = 0xE83D4F9BA2A38914ULL;
 static const UINT64 N_GET_ENTITY_FORWARD_VECTOR          = 0x44A8FCB8ED227738ULL;
@@ -71,6 +70,9 @@ static const UINT64 N_SET_ENTITY_HEALTH                  = 0x6B76DC1F3AE6E6A3ULL
 static const UINT64 N_SET_PED_MAX_HEALTH                 = 0x166E7CF68597D8B5ULL;
 static const UINT64 N_GIVE_WEAPON_TO_PED                 = 0xBF0FD6E56C964FCBULL;
 static const UINT64 N_SET_CURRENT_PED_WEAPON             = 0xADF692B254977C0CULL;
+static const UINT64 N_SET_PED_COMBAT_ABILITY             = 0xC7622C0D36B2FDA8ULL;
+static const UINT64 N_SET_PED_COMBAT_MOVEMENT            = 0x4D9CA1009AFBD057ULL;
+static const UINT64 N_SET_PED_COMBAT_RANGE               = 0x3C606747B23E497BULL;
 static const UINT64 N_SET_PED_COMBAT_ATTRIBUTES          = 0x9F7794730795E019ULL;
 static const UINT64 N_SET_PED_CAN_BE_TARGETTED_BY_PLAYER = 0x7D7A2E43E74E2EB8ULL;
 static const UINT64 N_SET_CAN_ATTACK_FRIENDLY            = 0x0EA95F0C3D28C933ULL;
@@ -83,6 +85,8 @@ static const UINT64 N_SET_PED_AS_GROUP_MEMBER            = 0x9F65DBC537E59AD5ULL
 static const UINT64 N_SET_PED_NEVER_LEAVES_GROUP         = 0x3DBFC55D5C1D0FC4ULL;
 static const UINT64 N_IS_PED_IN_ANY_VEHICLE              = 0x997ABD671D25CA0BULL;
 static const UINT64 N_GET_VEHICLE_PED_IS_IN              = 0x9A9112A0FE9A4713ULL;
+static const UINT64 N_IS_PED_IN_COMBAT                   = 0x4852FC386E2E1BB5ULL;
+static const UINT64 N_TASK_COMBAT_PED                    = 0xF166E48407BAC484ULL;
 static const UINT64 N_TASK_FOLLOW_TO_OFFSET_OF_ENTITY    = 0x304AE42E357B8C7EULL;
 static const UINT64 N_TASK_LEAVE_VEHICLE                 = 0xD3DBCE61A490BE02ULL;
 static const UINT64 N_CREATE_VEHICLE                     = 0xAF35D0D2583051B0ULL;
@@ -91,6 +95,7 @@ static const UINT64 N_GET_PED_IN_VEHICLE_SEAT            = 0xBB40DD2270B65366ULL
 static const UINT64 N_SET_PED_INTO_VEHICLE               = 0xF75B0D629E1C063DULL;
 static const UINT64 N_TASK_VEHICLE_FOLLOW                = 0xFC545A9F0626E3B6ULL;
 static const UINT64 N_GET_ENTITY_HEALTH                  = 0xEEF059FAD016D209ULL;
+static const UINT64 N_GET_PED_NEARBY_PEDS                = 0x23F8F5FC7E8C4A6BULL;
 static const UINT64 N_IS_CONTROL_JUST_PRESSED            = 0x580417101DDB492FULL;
 static const UINT64 N_DRAW_RECT                          = 0x3A618A217E5154F0ULL;
 static const UINT64 N_SET_TEXT_FONT                      = 0x66E0276CC5F6B9DAULL;
@@ -113,17 +118,25 @@ static const uint32_t WPN_HASH = 0x2BE6766Bu; // WEAPON_SMG
 
 static int g_guards[GUARD_COUNT];
 static int g_guardCount = 0;
-static int g_vehicles[2];
+static int g_vehicles[4];
 static int g_vehicleCount = 0;
 static int g_lastReturn = 0;
 
 static int g_groupIndex = -1;
 static int g_lastTask = 0;
+static int g_lastEngage = 0;
+static int g_lastSeat = 0;
 static int g_lastToggle = 0;
 static int g_lastNav = 0;
+static int g_lastCarTry = 0;
+static int g_vehFailStart = 0;
+static int g_pendingCars = 0;
+static bool g_usePlayerVehModel = false;
 static bool g_menuOpen = false;
 static int g_menuIndex = 0;
 static int g_pendingAction = 0;
+
+static int g_nearby[2048];
 
 static volatile bool g_reqToggle = false;
 static volatile bool g_reqUp = false;
@@ -205,20 +218,31 @@ static void ClearGuards() {
     g_guardCount = 0;
 }
 
+static bool isGuard(int ped) {
+    for (int i = 0; i < g_guardCount; ++i) if (g_guards[i] == ped) return true;
+    return false;
+}
+
 static void SetupFriendlyGuard(int ped, int slot) {
     invokeVoid(N_SET_ENTITY_AS_MISSION_ENTITY, ped, true, true);
     invokeVoid(N_SET_ENTITY_INVINCIBLE, ped, true);
     invokeVoid(N_SET_PED_MAX_HEALTH, ped, 200);
     invokeVoid(N_SET_ENTITY_HEALTH, ped, 200, 0);
 
-    // equipNow=true, forceInHand=true -> SMG haath me
     invokeVoid(N_GIVE_WEAPON_TO_PED, ped, WPN_HASH, 9999, true, true);
     invokeVoid(N_SET_CURRENT_PED_WEAPON, ped, WPN_HASH, true);
 
+    // COMBAT ENABLED: react to events + always fight, no friendly fire
     invokeVoid(N_SET_CAN_ATTACK_FRIENDLY, ped, false, false);
-    invokeVoid(N_SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, ped, true);
-    invokeVoid(N_SET_PED_COMBAT_ATTRIBUTES, ped, 46, false);
-    invokeVoid(N_SET_PED_COMBAT_ATTRIBUTES, ped, 5, false);
+    invokeVoid(N_SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, ped, false);
+    invokeVoid(N_SET_PED_COMBAT_ABILITY, ped, 2);
+    invokeVoid(N_SET_PED_COMBAT_MOVEMENT, ped, 2);
+    invokeVoid(N_SET_PED_COMBAT_RANGE, ped, 2);
+    invokeVoid(N_SET_PED_COMBAT_ATTRIBUTES, ped, 46, true);  // always fight
+    invokeVoid(N_SET_PED_COMBAT_ATTRIBUTES, ped, 5, false);  // don't flee
+    invokeVoid(N_SET_PED_COMBAT_ATTRIBUTES, ped, 1, true);   // can use vehicles
+    invokeVoid(N_SET_PED_COMBAT_ATTRIBUTES, ped, 2, true);   // can driveby
+    invokeVoid(N_SET_PED_COMBAT_ATTRIBUTES, ped, 3, true);   // can leave vehicle
     invokeVoid(N_SET_PED_CAN_BE_TARGETTED_BY_PLAYER, ped, false);
     invokeVoid(N_SET_PED_CAN_SWITCH_WEAPON, ped, false);
     invokeVoid(N_SET_PED_DROPS_WEAPONS_WHEN_DEAD, ped, false);
@@ -245,31 +269,71 @@ static bool SpawnOneGuard(int player, int slot) {
 
 static void SpawnAllGuards(int player) {
     ClearGuards();
-    for (int i = 0; i < GUARD_COUNT; ++i) {
-        SpawnOneGuard(player, i);
+    for (int i = 0; i < GUARD_COUNT; ++i) SpawnOneGuard(player, i);
+}
+
+static void EngageEnemies(int player, int now) {
+    if (now - g_lastEngage < 200) return;
+    g_lastEngage = now;
+
+    int count = invoke<int>(N_GET_PED_NEARBY_PEDS, player, g_nearby, -1);
+    if (count <= 0) return;
+    if (count > 1024) count = 1024;
+
+    for (int i = 0; i < count; ++i) {
+        int ped = g_nearby[i * 2];
+        if (ped == 0 || ped == player) continue;
+        if (!invoke<bool>(N_DOES_ENTITY_EXIST, ped)) continue;
+        if (invoke<bool>(N_IS_PED_DEAD_OR_DYING, ped, true)) continue;
+        if (isGuard(ped)) continue;
+
+        bool hostile = invoke<bool>(N_IS_PED_IN_COMBAT, ped, player);
+        if (!hostile) {
+            for (int gi = 0; gi < g_guardCount; ++gi) {
+                int g = g_guards[gi];
+                if (g == 0 || !invoke<bool>(N_DOES_ENTITY_EXIST, g)) continue;
+                if (invoke<bool>(N_IS_PED_IN_COMBAT, ped, g)) { hostile = true; break; }
+            }
+        }
+        if (!hostile) continue;
+
+        for (int gi = 0; gi < g_guardCount; ++gi) {
+            int g = g_guards[gi];
+            if (g == 0 || !invoke<bool>(N_DOES_ENTITY_EXIST, g)) continue;
+            if (invoke<bool>(N_IS_PED_DEAD_OR_DYING, g, true)) continue;
+            if (invoke<bool>(N_IS_PED_IN_COMBAT, g, ped)) continue;
+            invokeVoid(N_TASK_COMBAT_PED, g, ped, 0, 16);
+        }
     }
 }
 
 static void SeatGuards() {
     int seats[4] = { -1, 0, 1, 2 };
-    int gi = 0;
+
     for (int vi = 0; vi < g_vehicleCount; ++vi) {
         int v = g_vehicles[vi];
         if (!invoke<bool>(N_DOES_ENTITY_EXIST, v)) continue;
+
         for (int s = 0; s < 4; ++s) {
-            if (gi >= g_guardCount) return;
             int seat = seats[s];
             int occupant = invoke<int>(N_GET_PED_IN_VEHICLE_SEAT, v, seat);
             if (occupant != 0 && invoke<bool>(N_DOES_ENTITY_EXIST, occupant)) continue;
-            int g = g_guards[gi++];
-            if (!invoke<bool>(N_DOES_ENTITY_EXIST, g)) continue;
-            if (invoke<bool>(N_IS_PED_IN_ANY_VEHICLE, g, false)) continue;
-            invokeVoid(N_SET_PED_INTO_VEHICLE, g, v, seat);
+
+            // find unseated guard and try this seat; if seat invalid (2-seater rear), try next guard without consuming seat
+            for (int gi = 0; gi < g_guardCount; ++gi) {
+                int g = g_guards[gi];
+                if (g == 0 || !invoke<bool>(N_DOES_ENTITY_EXIST, g)) continue;
+                if (invoke<bool>(N_IS_PED_DEAD_OR_DYING, g, true)) continue;
+                if (invoke<bool>(N_IS_PED_IN_ANY_VEHICLE, g, false)) continue;
+
+                invokeVoid(N_SET_PED_INTO_VEHICLE, g, v, seat);
+                if (invoke<bool>(N_IS_PED_IN_ANY_VEHICLE, g, false)) break;
+            }
         }
     }
 }
 
-static bool EnsureVehicles(int playerVeh, int needed) {
+static bool EnsureVehicles(int playerVeh, int needed, int now) {
     for (int i = 0; i < g_vehicleCount; ) {
         int v = g_vehicles[i];
         if (v == 0 || !invoke<bool>(N_DOES_ENTITY_EXIST, v) ||
@@ -279,28 +343,73 @@ static bool EnsureVehicles(int playerVeh, int needed) {
     }
     if (g_vehicleCount >= needed) return true;
 
-    if (!invoke<bool>(N_HAS_MODEL_LOADED, VEH_HASH)) {
-        invokeVoid(N_REQUEST_MODEL, VEH_HASH);
-        return false;
+    uint32_t modelHash = VEH_HASH;
+    if (g_usePlayerVehModel) {
+        uint32_t pm = invoke<uint32_t>(N_GET_ENTITY_MODEL, playerVeh);
+        if (pm != 0) modelHash = pm;
     }
+
+    invokeVoid(N_REQUEST_MODEL, modelHash);
 
     Vector3 base = invoke<Vector3>(N_GET_ENTITY_COORDS, playerVeh, true);
     float heading = invoke<float>(N_GET_ENTITY_HEADING, playerVeh);
     Vector3 fwd = invoke<Vector3>(N_GET_ENTITY_FORWARD_VECTOR, playerVeh);
 
-    while (g_vehicleCount < needed) {
+    while (g_vehicleCount < needed && g_vehicleCount < 4) {
         float backDist = 8.0f + g_vehicleCount * 8.0f;
-        int v = invoke<int>(N_CREATE_VEHICLE, VEH_HASH,
+        int v = invoke<int>(N_CREATE_VEHICLE, modelHash,
             base.x - fwd.x * backDist,
             base.y - fwd.y * backDist,
             base.z, heading, false, true);
-        if (v == 0) break;
+        if (v == 0) {
+            if (!g_usePlayerVehModel) {
+                if (g_vehFailStart == 0) g_vehFailStart = now;
+                else if (now - g_vehFailStart > 1200) {
+                    g_usePlayerVehModel = true;
+                    g_vehFailStart = now;
+                }
+            }
+            break;
+        }
         invokeVoid(N_SET_ENTITY_INVINCIBLE, v, true);
         invokeVoid(N_SET_VEHICLE_ON_GROUND_PROPERLY, v, 5.0f);
         g_vehicles[g_vehicleCount++] = v;
+        g_vehFailStart = 0;
     }
 
     return g_vehicleCount >= needed;
+}
+
+static void ProcessPendingCars(int player, int now) {
+    if (g_pendingCars <= 0) return;
+    if (now - g_lastCarTry < 250) return;
+    g_lastCarTry = now;
+    if (g_vehicleCount >= 4) { g_pendingCars = 0; return; }
+
+    invokeVoid(N_REQUEST_MODEL, VEH_HASH);
+
+    int baseEnt = player;
+    if (invoke<bool>(N_IS_PED_IN_ANY_VEHICLE, player, false)) {
+        int pv = invoke<int>(N_GET_VEHICLE_PED_IS_IN, player, false);
+        if (pv != 0) baseEnt = pv;
+    }
+
+    Vector3 base = invoke<Vector3>(N_GET_ENTITY_COORDS, baseEnt, true);
+    float heading = invoke<float>(N_GET_ENTITY_HEADING, baseEnt);
+    Vector3 fwd = invoke<Vector3>(N_GET_ENTITY_FORWARD_VECTOR, baseEnt);
+
+    float backDist = 7.0f + g_vehicleCount * 7.0f;
+    int v = invoke<int>(N_CREATE_VEHICLE, VEH_HASH,
+        base.x - fwd.x * backDist,
+        base.y - fwd.y * backDist,
+        base.z, heading, false, true);
+    if (v == 0) return;
+
+    invokeVoid(N_SET_ENTITY_INVINCIBLE, v, true);
+    invokeVoid(N_SET_VEHICLE_ON_GROUND_PROPERLY, v, 5.0f);
+    g_vehicles[g_vehicleCount++] = v;
+    g_pendingCars--;
+    SeatGuards();
 }
 
 static void HandleFollowAndVehicles(int player, int now) {
@@ -310,9 +419,14 @@ static void HandleFollowAndVehicles(int player, int now) {
         int playerVeh = invoke<int>(N_GET_VEHICLE_PED_IS_IN, player, false);
         if (playerVeh == 0 || !invoke<bool>(N_DOES_ENTITY_EXIST, playerVeh)) return;
 
-        bool ready = EnsureVehicles(playerVeh, 2);
+        int needed = g_usePlayerVehModel ? 4 : 2;
+        bool ready = EnsureVehicles(playerVeh, needed, now);
+
         if (ready) {
-            SeatGuards();
+            if (now - g_lastSeat > 500) {
+                g_lastSeat = now;
+                SeatGuards();
+            }
             if (now - g_lastTask > 800) {
                 g_lastTask = now;
                 for (int vi = 0; vi < g_vehicleCount; ++vi) {
@@ -320,16 +434,17 @@ static void HandleFollowAndVehicles(int player, int now) {
                     if (!invoke<bool>(N_DOES_ENTITY_EXIST, v)) continue;
                     int driver = invoke<int>(N_GET_PED_IN_VEHICLE_SEAT, v, -1);
                     if (driver == 0 || !invoke<bool>(N_DOES_ENTITY_EXIST, driver)) continue;
+                    if (invoke<bool>(N_IS_PED_IN_COMBAT, driver, 0)) continue;
                     invokeVoid(N_TASK_VEHICLE_FOLLOW, driver, v, playerVeh, 40.0f, 786603, 6);
                 }
             }
         } else if (now - g_lastTask > 600) {
-            // car model load ho raha hai — guards foot par player ko follow karein
             g_lastTask = now;
             for (int i = 0; i < g_guardCount; ++i) {
                 int g = g_guards[i];
                 if (!invoke<bool>(N_DOES_ENTITY_EXIST, g)) continue;
                 if (invoke<bool>(N_IS_PED_IN_ANY_VEHICLE, g, false)) continue;
+                if (invoke<bool>(N_IS_PED_IN_COMBAT, g, 0)) continue;
                 invokeVoid(N_TASK_FOLLOW_TO_OFFSET_OF_ENTITY, g, player,
                     GUARD_OFFSETS[i][0], GUARD_OFFSETS[i][1], 0.0f, 1.0f, -1, 1.0f, true);
             }
@@ -344,13 +459,14 @@ static void HandleFollowAndVehicles(int player, int now) {
                 if (v != 0) invokeVoid(N_TASK_LEAVE_VEHICLE, g, v, 0);
                 continue;
             }
+            if (invoke<bool>(N_IS_PED_IN_COMBAT, g, 0)) continue;
             invokeVoid(N_TASK_FOLLOW_TO_OFFSET_OF_ENTITY, g, player,
                 GUARD_OFFSETS[i][0], GUARD_OFFSETS[i][1], 0.0f, 1.0f, -1, 1.0f, true);
         }
     }
 }
 
-static void MaintainGuards(int player) {
+static void MaintainGuards() {
     for (int i = 0; i < g_guardCount; ) {
         int g = g_guards[i];
         bool exists = (g != 0) && invoke<bool>(N_DOES_ENTITY_EXIST, g);
@@ -361,9 +477,9 @@ static void MaintainGuards(int player) {
         }
         invokeVoid(N_SET_ENTITY_INVINCIBLE, g, true);
         invokeVoid(N_SET_CAN_ATTACK_FRIENDLY, g, false, false);
-        invokeVoid(N_SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, g, true);
+        invokeVoid(N_SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, g, false);
+        invokeVoid(N_SET_PED_COMBAT_ATTRIBUTES, g, 46, true);
 
-        // on foot: SMG ko haath me maintain karo
         if (!invoke<bool>(N_IS_PED_IN_ANY_VEHICLE, g, false)) {
             invokeVoid(N_SET_CURRENT_PED_WEAPON, g, WPN_HASH, true);
         }
@@ -386,12 +502,14 @@ static void DrawUI() {
     float hy = 0.25f;
     invokeVoid(N_DRAW_RECT, 0.04f, hy + 0.015f, 0.02f, 0.03f, 0, 255, 120, 255, 0);
 
-    char status[48];
+    char status[56];
     int idx = 0;
     status[idx++] = 'G'; status[idx++] = ':';
     status[idx++] = (char)('0' + (g_guardCount % 10));
     status[idx++] = '/'; status[idx++] = '8';
-    status[idx++] = ' '; status[idx++] = 'v'; status[idx++] = '1'; status[idx++] = '8';
+    status[idx++] = ' '; status[idx++] = 'V'; status[idx++] = ':';
+    status[idx++] = (char)('0' + (g_vehicleCount % 10));
+    status[idx++] = ' '; status[idx++] = 'v'; status[idx++] = '1'; status[idx++] = '9';
     status[idx++] = ' '; status[idx++] = '['; status[idx++] = 'Y'; status[idx++] = '/'; status[idx++] = 'F'; status[idx++] = '9'; status[idx++] = ']';
     status[idx] = 0;
 
@@ -440,7 +558,9 @@ static void ScriptMain() {
                 if (g_groupIndex < 0) g_groupIndex = 0;
             }
 
-            MaintainGuards(player);
+            MaintainGuards();
+            EngageEnemies(player, now);
+            ProcessPendingCars(player, now);
 
             if (controlPressed(0, 45) || controlPressed(2, 45)) g_reqToggle = true;
             if (g_reqToggle && now - g_lastToggle > 300) {
@@ -471,26 +591,8 @@ static void ScriptMain() {
                     SpawnAllGuards(player);
                     g_menuOpen = false;
                 } else if (act == 2) {
-                    if (invoke<bool>(N_HAS_MODEL_LOADED, VEH_HASH)) {
-                        g_vehicleCount = 0;
-                        Vector3 base = invoke<Vector3>(N_GET_ENTITY_COORDS, player, true);
-                        float heading = invoke<float>(N_GET_ENTITY_HEADING, player);
-                        Vector3 fwd = invoke<Vector3>(N_GET_ENTITY_FORWARD_VECTOR, player);
-                        for (int i = 0; i < 2; ++i) {
-                            float backDist = 6.0f + i * 8.0f;
-                            int v = invoke<int>(N_CREATE_VEHICLE, VEH_HASH,
-                                base.x - fwd.x * backDist,
-                                base.y - fwd.y * backDist,
-                                base.z, heading, false, true);
-                            if (v == 0) continue;
-                            invokeVoid(N_SET_ENTITY_INVINCIBLE, v, true);
-                            invokeVoid(N_SET_VEHICLE_ON_GROUND_PROPERLY, v, 5.0f);
-                            g_vehicles[g_vehicleCount++] = v;
-                        }
-                        SeatGuards();
-                    } else {
-                        invokeVoid(N_REQUEST_MODEL, VEH_HASH);
-                    }
+                    g_pendingCars = 2;
+                    g_lastCarTry = 0;
                     g_menuOpen = false;
                 } else if (act == 3) {
                     for (int i = 0; i < g_guardCount; ++i) {
