@@ -1,8 +1,7 @@
-
 // file: BodyguardSquad.cpp
-// target: GTA V iOS Port (ScriptHookV ASI x64) — v4
-// no HAS_MODEL_LOADED gate: direct CREATE_PED retry using player's own model hash
-// auto-spawns 8 invincible SMG guards + 2-car Granger convoy + Y/F9 menu
+// target: GTA V iOS Port (ScriptHookV ASI x64) — v5
+// reverse-pushed native args (port stack order), player model hash (always loaded),
+// direct CREATE_PED retry, auto-spawns 8 invincible SMG guards + 2 Granger convoy
 
 #include <windows.h>
 #include <stdint.h>
@@ -32,11 +31,12 @@ static inline void pushArg(float v) {
     nativePush64((UINT64)c.u);
 }
 
+// REVERSE push: argN first, arg0 last (port wrapper order)
 static void pushAll() {}
 template<typename T, typename... Rest>
 static void pushAll(T first, Rest... rest) {
-    pushArg(first);
     pushAll(rest...);
+    pushArg(first);
 }
 
 template<typename T, typename... Args>
@@ -347,21 +347,21 @@ static void DrawText(const char* text, float x, float y, float scale, int r, int
     if (shadow) invokeVoid(N_SET_TEXT_DROP_SHADOW);
     invokeVoid(N_BEGIN_TEXT_COMMAND_DISPLAY_TEXT, "STRING");
     invokeVoid(N_ADD_TEXT_COMPONENT_STRING, text);
-    invokeVoid(N_END_TEXT_COMMAND_DISPLAY_TEXT, x, y, 0);
+    invokeVoid(N_END_TEXT_COMMAND_DISPLAY_TEXT, x, y);
 }
 
 static void DrawUI() {
-    invokeVoid(N_DRAW_RECT, 0.09f, 0.045f, 0.015f, 0.025f, 0, 255, 120, 255, 0);
+    invokeVoid(N_DRAW_RECT, 0.10f, 0.05f, 0.016f, 0.028f, 0, 255, 120, 255, 0);
 
     char status[32];
     status[0] = 'G'; status[1] = 'U'; status[2] = 'A'; status[3] = 'R'; status[4] = 'D'; status[5] = 'S';
     status[6] = ':'; status[7] = ' ';
     status[8] = (char)('0' + (g_guardCount % 10));
     status[9] = '/'; status[10] = '8';
-    status[11] = ' '; status[12] = 'v'; status[13] = '4';
+    status[11] = ' '; status[12] = 'v'; status[13] = '5';
     status[14] = 0;
 
-    DrawText(status, 0.105f, 0.032f, 0.28f, 180, 255, 180, 255, false, true);
+    DrawText(status, 0.115f, 0.034f, 0.30f, 180, 255, 180, 255, false, true);
 
     if (!g_menuOpen) return;
 
@@ -374,18 +374,19 @@ static void DrawUI() {
 
     float cx = 0.50f;
     float top = 0.30f;
-    invokeVoid(N_DRAW_RECT, cx, top + 0.12f, 0.36f, 0.30f, 0, 0, 0, 210, 0);
-    invokeVoid(N_DRAW_RECT, cx, top, 0.36f, 0.045f, 25, 95, 180, 240, 0);
-    DrawText("BODYGUARD SQUAD", cx, top - 0.012f, 0.32f, 255, 255, 255, 255, true, true);
+    invokeVoid(N_DRAW_RECT, cx, top + 0.13f, 0.38f, 0.32f, 0, 0, 0, 210, 0);
+    invokeVoid(N_DRAW_RECT, cx, top, 0.38f, 0.048f, 25, 95, 180, 240, 0);
+    DrawText("BODYGUARD SQUAD", cx, top - 0.014f, 0.34f, 255, 255, 255, 255, true, true);
 
-    float itemStartY = top + 0.05f;
+    float itemStartY = top + 0.052f;
     for (int i = 0; i < 4; ++i) {
-        float ry = itemStartY + i * 0.05f + 0.024f;
+        float ry = itemStartY + i * 0.052f + 0.025f;
         if (i == g_menuIndex)
-            invokeVoid(N_DRAW_RECT, cx, ry, 0.34f, 0.042f, 45, 115, 215, 230, 0);
-        DrawText(items[i], cx - 0.16f, itemStartY + i * 0.05f, 0.28f, 255, 255, 255, 255, false, true);
+            invokeVoid(N_DRAW_RECT, cx, ry, 0.36f, 0.044f, 45, 115, 215, 230, 0);
+        DrawText(items[i], cx - 0.17f, itemStartY + i * 0.052f, 0.30f, 255, 255, 255, 255, false, true);
     }
-    DrawText("A / OK / Enter Select", cx, top + 0.26f, 0.24f, 220, 220, 220, 240, true, true);
+
+    DrawText("A / OK / Enter Select", cx, top + 0.28f, 0.26f, 220, 220, 220, 240, true, true);
 }
 
 static void ScriptMain() {
@@ -411,9 +412,8 @@ static void ScriptMain() {
 
             MaintainGuards();
 
-            // Direct spawn retry — no HAS_MODEL_LOADED gate
-            if (g_guardCount < GUARD_COUNT && now > 1000 && now - g_lastSpawn > 300) {
-                invokeVoid(N_REQUEST_MODEL, g_pedHash);
+            // Auto-spawn 8 guards after 0.5s, one every 200ms
+            if (g_guardCount < GUARD_COUNT && now > 500 && now - g_lastSpawn > 200) {
                 SpawnOneGuard(player);
                 g_lastSpawn = now;
             }
