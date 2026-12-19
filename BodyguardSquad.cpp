@@ -1,8 +1,8 @@
 
 // file: BodyguardSquad.cpp
-// target: GTA V iOS Port (ScriptHookV ASI x64) — v13
-// forward FIFO push; candidates cop -> freemode -> swat -> bevhills (no player_zero);
-// cycles every 500ms until CREATE_PED succeeds; auto-spawn 8 invincible SMG guards
+// target: GTA V iOS Port (ScriptHookV ASI x64) — v14
+// no GET_HASH_KEY (crashes port string ptr), no HAS_MODEL_LOADED gate,
+// direct CREATE_PED retry with hardcoded candidate hashes, D-pad 30/31 + 27/28
 
 #include <windows.h>
 #include <stdint.h>
@@ -53,13 +53,11 @@ static void invokeVoid(UINT64 hash, Args... args) {
     nativeCall();
 }
 
-static const UINT64 N_GET_HASH_KEY                       = 0xD24D37CC275948CCULL;
 static const UINT64 N_PLAYER_PED_ID                      = 0xD80958FC74E988A6ULL;
 static const UINT64 N_DOES_ENTITY_EXIST                  = 0x7239B21A38F536BAULL;
 static const UINT64 N_IS_PED_DEAD_OR_DYING               = 0x3317DEDB88C95BF3ULL;
 static const UINT64 N_GET_GAME_TIMER                     = 0x9CD27B0045628463ULL;
 static const UINT64 N_REQUEST_MODEL                      = 0x963D27A58DF860ACULL;
-static const UINT64 N_HAS_MODEL_LOADED                   = 0x98A4EB5D89A0C952ULL;
 static const UINT64 N_GET_ENTITY_COORDS                  = 0x3FEF770D40960D5AULL;
 static const UINT64 N_GET_ENTITY_HEADING                 = 0xE83D4F9BA2A38914ULL;
 static const UINT64 N_GET_ENTITY_FORWARD_VECTOR          = 0x44A8FCB8ED227738ULL;
@@ -113,12 +111,17 @@ static const float GUARD_OFFSETS[GUARD_COUNT][2] = {
     { 0.0f, -3.0f }, { -2.0f, -2.0f }, { -3.0f, 0.0f }, { -2.0f,  2.0f }
 };
 
+// hardcoded hashes — no GET_HASH_KEY
+static const uint32_t CANDIDATES[4] = {
+    0x5983472Fu, // s_m_y_cop_01
+    0x07F02317u, // s_m_y_marine_01
+    0x1D073A89u, // s_m_y_swat_01
+    0x65C8174Eu  // a_m_m_bevhills_01
+};
 static const uint32_t VEH_HASH   = 0x9628879Cu; // granger
 static const uint32_t WPN_HASH   = 0x2BE6766Bu; // WEAPON_SMG
 static const uint32_t REL_PLAYER = 0xF8204EF1u; // PLAYER
 
-static uint32_t g_candidates[4];
-static int g_candidateCount = 4;
 static int g_candidateIndex = 0;
 static int g_candidateStart = 0;
 
@@ -185,13 +188,11 @@ static bool anyControl(int c) {
 }
 static bool padPrev() {
     return g_reqUp || g_reqLeft ||
-           anyControl(27) || anyControl(172) || anyControl(30) || anyControl(32) ||
-           anyControl(34);
+           anyControl(27) || anyControl(172) || anyControl(30) || anyControl(32) || anyControl(34);
 }
 static bool padNext() {
     return g_reqDown || g_reqRight ||
-           anyControl(28) || anyControl(173) || anyControl(31) || anyControl(33) ||
-           anyControl(35);
+           anyControl(28) || anyControl(173) || anyControl(31) || anyControl(33) || anyControl(35);
 }
 static bool padSelect() {
     return g_reqSelect || anyControl(176) || anyControl(201) || anyControl(18);
@@ -252,7 +253,7 @@ static void SetupGuard(int ped) {
 }
 
 static void SpawnOneGuard(int player, int now) {
-    uint32_t hash = g_candidates[g_candidateIndex];
+    uint32_t hash = CANDIDATES[g_candidateIndex];
     invokeVoid(N_REQUEST_MODEL, hash);
 
     Vector3 ppos = invoke<Vector3>(N_GET_ENTITY_COORDS, player, true);
@@ -267,8 +268,8 @@ static void SpawnOneGuard(int player, int now) {
     g_lastReturn = ped;
     if (ped == 0) {
         if (g_candidateStart == 0) g_candidateStart = now;
-        else if (now - g_candidateStart > 500) {
-            g_candidateIndex = (g_candidateIndex + 1) % g_candidateCount;
+        else if (now - g_candidateStart > 600) {
+            g_candidateIndex = (g_candidateIndex + 1) & 3;
             g_candidateStart = now;
         }
         return;
@@ -307,10 +308,6 @@ static void EnsureVehicles(int playerVeh, int needed) {
         } else ++i;
     }
     if (g_vehicleCount >= needed) return;
-    if (!invoke<bool>(N_HAS_MODEL_LOADED, VEH_HASH)) {
-        invokeVoid(N_REQUEST_MODEL, VEH_HASH);
-        return;
-    }
 
     Vector3 base = invoke<Vector3>(N_GET_ENTITY_COORDS, playerVeh, true);
     float heading = invoke<float>(N_GET_ENTITY_HEADING, playerVeh);
@@ -410,7 +407,6 @@ static void DrawUI() {
 
     char status[80];
     int idx = 0;
-    status[idx++] = 'B'; status[idx++] = 'G'; status[idx++] = ' ';
     status[idx++] = 'G'; status[idx++] = ':';
     status[idx++] = (char)('0' + (g_guardCount % 10));
     status[idx++] = '/'; status[idx++] = '8';
@@ -419,7 +415,7 @@ static void DrawUI() {
     status[idx++] = ' '; status[idx++] = 'R'; status[idx++] = ':';
     AppendHex8(status, idx, (uint32_t)g_lastReturn);
     status[idx++] = ' ';
-    status[idx++] = 'v'; status[idx++] = '1'; status[idx++] = '3';
+    status[idx++] = 'v'; status[idx++] = '1'; status[idx++] = '4';
     status[idx] = 0;
 
     DrawText(status, 0.065f, hy, 0.32f, 180, 255, 180, 255, false, true);
@@ -450,21 +446,6 @@ static void DrawUI() {
 }
 
 static void ScriptMain() {
-    uint32_t hCop  = invoke<uint32_t>(N_GET_HASH_KEY, "s_m_y_cop_01");
-    uint32_t hFree = invoke<uint32_t>(N_GET_HASH_KEY, "mp_m_freemode_01");
-    uint32_t hSwat = invoke<uint32_t>(N_GET_HASH_KEY, "s_m_y_swat_01");
-    uint32_t hBev  = invoke<uint32_t>(N_GET_HASH_KEY, "a_m_m_bevhills_01");
-    if (hCop  == 0) hCop  = 0x5983472Fu;
-    if (hFree == 0) hFree = 0x705E61F2u;
-    if (hSwat == 0) hSwat = 0x1D073A89u;
-    if (hBev  == 0) hBev  = 0x65C8174Eu;
-
-    g_candidates[0] = hCop;
-    g_candidates[1] = hFree;
-    g_candidates[2] = hSwat;
-    g_candidates[3] = hBev;
-    g_candidateCount = 4;
-
     while (true) {
         DrawUI();
 
@@ -483,8 +464,6 @@ static void ScriptMain() {
             }
 
             MaintainGuards();
-
-            invokeVoid(N_REQUEST_MODEL, g_candidates[g_candidateIndex]);
 
             if (g_guardCount < GUARD_COUNT && now > 500 && now - g_lastSpawn > 300) {
                 SpawnOneGuard(player, now);
@@ -521,25 +500,21 @@ static void ScriptMain() {
                     for (int i = 0; i < GUARD_COUNT; ++i) SpawnOneGuard(player, now);
                     g_menuOpen = false;
                 } else if (act == 2) {
-                    if (invoke<bool>(N_HAS_MODEL_LOADED, VEH_HASH)) {
-                        Vector3 base = invoke<Vector3>(N_GET_ENTITY_COORDS, player, true);
-                        float heading = invoke<float>(N_GET_ENTITY_HEADING, player);
-                        Vector3 fwd = invoke<Vector3>(N_GET_ENTITY_FORWARD_VECTOR, player);
-                        while (g_vehicleCount < 2) {
-                            float backDist = 6.0f + g_vehicleCount * 8.0f;
-                            int v = invoke<int>(N_CREATE_VEHICLE, VEH_HASH,
-                                base.x - fwd.x * backDist,
-                                base.y - fwd.y * backDist,
-                                base.z, heading, false, true);
-                            if (v == 0) break;
-                            invokeVoid(N_SET_ENTITY_INVINCIBLE, v, true);
-                            invokeVoid(N_SET_VEHICLE_ON_GROUND_PROPERLY, v, 5.0f);
-                            g_vehicles[g_vehicleCount++] = v;
-                        }
-                        SeatGuards();
-                    } else {
-                        invokeVoid(N_REQUEST_MODEL, VEH_HASH);
+                    Vector3 base = invoke<Vector3>(N_GET_ENTITY_COORDS, player, true);
+                    float heading = invoke<float>(N_GET_ENTITY_HEADING, player);
+                    Vector3 fwd = invoke<Vector3>(N_GET_ENTITY_FORWARD_VECTOR, player);
+                    while (g_vehicleCount < 2) {
+                        float backDist = 6.0f + g_vehicleCount * 8.0f;
+                        int v = invoke<int>(N_CREATE_VEHICLE, VEH_HASH,
+                            base.x - fwd.x * backDist,
+                            base.y - fwd.y * backDist,
+                            base.z, heading, false, true);
+                        if (v == 0) break;
+                        invokeVoid(N_SET_ENTITY_INVINCIBLE, v, true);
+                        invokeVoid(N_SET_VEHICLE_ON_GROUND_PROPERLY, v, 5.0f);
+                        g_vehicles[g_vehicleCount++] = v;
                     }
+                    SeatGuards();
                     g_menuOpen = false;
                 } else if (act == 3) {
                     Vector3 ppos = invoke<Vector3>(N_GET_ENTITY_COORDS, player, true);
