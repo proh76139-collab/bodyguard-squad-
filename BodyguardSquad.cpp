@@ -1,8 +1,8 @@
 
 // file: BodyguardSquad.cpp
-// target: GTA V iOS Port (ScriptHookV ASI x64) — v12
-// forward FIFO push; candidates: player model -> freemode -> cop -> swat;
-// any D-pad direction cycles menu; full hex R: return handle on HUD
+// target: GTA V iOS Port (ScriptHookV ASI x64) — v13
+// forward FIFO push; candidates cop -> freemode -> swat -> bevhills (no player_zero);
+// cycles every 500ms until CREATE_PED succeeds; auto-spawn 8 invincible SMG guards
 
 #include <windows.h>
 #include <stdint.h>
@@ -54,7 +54,6 @@ static void invokeVoid(UINT64 hash, Args... args) {
 }
 
 static const UINT64 N_GET_HASH_KEY                       = 0xD24D37CC275948CCULL;
-static const UINT64 N_GET_ENTITY_MODEL                   = 0x9F47B058362C84B5ULL;
 static const UINT64 N_PLAYER_PED_ID                      = 0xD80958FC74E988A6ULL;
 static const UINT64 N_DOES_ENTITY_EXIST                  = 0x7239B21A38F536BAULL;
 static const UINT64 N_IS_PED_DEAD_OR_DYING               = 0x3317DEDB88C95BF3ULL;
@@ -181,11 +180,9 @@ static void OnKeyboard(DWORD key, WORD repeats, BYTE scanCode, BOOL isExtended, 
 static bool controlPressed(int group, int control) {
     return invoke<bool>(N_IS_CONTROL_JUST_PRESSED, group, control);
 }
-
 static bool anyControl(int c) {
     return controlPressed(0, c) || controlPressed(1, c) || controlPressed(2, c);
 }
-
 static bool padPrev() {
     return g_reqUp || g_reqLeft ||
            anyControl(27) || anyControl(172) || anyControl(30) || anyControl(32) ||
@@ -270,7 +267,7 @@ static void SpawnOneGuard(int player, int now) {
     g_lastReturn = ped;
     if (ped == 0) {
         if (g_candidateStart == 0) g_candidateStart = now;
-        else if (now - g_candidateStart > 1200) {
+        else if (now - g_candidateStart > 500) {
             g_candidateIndex = (g_candidateIndex + 1) % g_candidateCount;
             g_candidateStart = now;
         }
@@ -422,7 +419,7 @@ static void DrawUI() {
     status[idx++] = ' '; status[idx++] = 'R'; status[idx++] = ':';
     AppendHex8(status, idx, (uint32_t)g_lastReturn);
     status[idx++] = ' ';
-    status[idx++] = 'v'; status[idx++] = '1'; status[idx++] = '2';
+    status[idx++] = 'v'; status[idx++] = '1'; status[idx++] = '3';
     status[idx] = 0;
 
     DrawText(status, 0.065f, hy, 0.32f, 180, 255, 180, 255, false, true);
@@ -453,18 +450,19 @@ static void DrawUI() {
 }
 
 static void ScriptMain() {
-    // candidates: player model, freemode, cop, swat
-    uint32_t hFree = invoke<uint32_t>(N_GET_HASH_KEY, "mp_m_freemode_01");
     uint32_t hCop  = invoke<uint32_t>(N_GET_HASH_KEY, "s_m_y_cop_01");
+    uint32_t hFree = invoke<uint32_t>(N_GET_HASH_KEY, "mp_m_freemode_01");
     uint32_t hSwat = invoke<uint32_t>(N_GET_HASH_KEY, "s_m_y_swat_01");
-    if (hFree == 0) hFree = 0x705E61F2u;
+    uint32_t hBev  = invoke<uint32_t>(N_GET_HASH_KEY, "a_m_m_bevhills_01");
     if (hCop  == 0) hCop  = 0x5983472Fu;
+    if (hFree == 0) hFree = 0x705E61F2u;
     if (hSwat == 0) hSwat = 0x1D073A89u;
+    if (hBev  == 0) hBev  = 0x65C8174Eu;
 
-    g_candidates[0] = 0;
+    g_candidates[0] = hCop;
     g_candidates[1] = hFree;
-    g_candidates[2] = hCop;
-    g_candidates[3] = hSwat;
+    g_candidates[2] = hSwat;
+    g_candidates[3] = hBev;
     g_candidateCount = 4;
 
     while (true) {
@@ -478,11 +476,6 @@ static void ScriptMain() {
                             !invoke<bool>(N_IS_PED_DEAD_OR_DYING, player, true));
 
         if (playerValid) {
-            if (g_candidates[0] == 0) {
-                uint32_t pm = invoke<uint32_t>(N_GET_ENTITY_MODEL, player);
-                if (pm != 0) g_candidates[0] = pm;
-            }
-
             if (g_groupIndex < 0) {
                 invokeVoid(N_SET_PED_AS_GROUP_LEADER, player, 0);
                 g_groupIndex = invoke<int>(N_GET_PED_GROUP_INDEX, player);
@@ -491,11 +484,9 @@ static void ScriptMain() {
 
             MaintainGuards();
 
-            // Request current candidate every frame for faster loading
-            if (g_candidates[g_candidateIndex] != 0)
-                invokeVoid(N_REQUEST_MODEL, g_candidates[g_candidateIndex]);
+            invokeVoid(N_REQUEST_MODEL, g_candidates[g_candidateIndex]);
 
-            if (g_guardCount < GUARD_COUNT && now > 500 && now - g_lastSpawn > 350) {
+            if (g_guardCount < GUARD_COUNT && now > 500 && now - g_lastSpawn > 300) {
                 SpawnOneGuard(player, now);
                 g_lastSpawn = now;
             }
