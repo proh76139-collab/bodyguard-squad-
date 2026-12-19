@@ -1,7 +1,7 @@
 // file: BodyguardSquad.cpp
-// target: GTA V iOS Port (ScriptHookV ASI x64) — v6
-// forward-pushed native args (FIFO stack), 2-arg END_TEXT_COMMAND_DISPLAY_TEXT,
-// player model hash, auto-spawns 8 invincible SMG guards + 2-car Granger convoy
+// target: GTA V iOS Port (ScriptHookV ASI x64) — v7
+// forward-pushed args, REQUEST_MODEL -> HAS_MODEL_LOADED -> CREATE_PED,
+// delayed entity verification, HUD below radar with model hash, auto-spawn 8 guards
 
 #include <windows.h>
 #include <stdint.h>
@@ -31,7 +31,7 @@ static inline void pushArg(float v) {
     nativePush64((UINT64)c.u);
 }
 
-// FORWARD push: arg0 first, argN last (FIFO stack)
+// FORWARD push: arg0 first, argN last
 static void pushAll() {}
 template<typename T, typename... Rest>
 static void pushAll(T first, Rest... rest) {
@@ -58,6 +58,8 @@ static const UINT64 N_PLAYER_PED_ID                      = 0xD80958FC74E988A6ULL
 static const UINT64 N_DOES_ENTITY_EXIST                  = 0x7239B21A38F536BAULL;
 static const UINT64 N_IS_PED_DEAD_OR_DYING               = 0x3317DEDB88C95BF3ULL;
 static const UINT64 N_GET_GAME_TIMER                     = 0x9CD27B0045628463ULL;
+static const UINT64 N_REQUEST_MODEL                      = 0x963D27A58DF860ACULL;
+static const UINT64 N_HAS_MODEL_LOADED                   = 0x98A4EB5D89A0C952ULL;
 static const UINT64 N_GET_ENTITY_COORDS                  = 0x3FEF770D40960D5AULL;
 static const UINT64 N_GET_ENTITY_HEADING                 = 0xE83D4F9BA2A38914ULL;
 static const UINT64 N_GET_ENTITY_FORWARD_VECTOR          = 0x44A8FCB8ED227738ULL;
@@ -111,12 +113,14 @@ static const float GUARD_OFFSETS[GUARD_COUNT][2] = {
     { 0.0f, -3.0f }, { -2.0f, -2.0f }, { -3.0f, 0.0f }, { -2.0f,  2.0f }
 };
 
-static const uint32_t VEH_HASH   = 0x9628879Cu; // granger
-static const uint32_t WPN_HASH   = 0x2BE6766Bu; // WEAPON_SMG
-static const uint32_t REL_PLAYER = 0xF8204EF1u; // PLAYER
+static const uint32_t FREE_HASH_FALLBACK = 0x705E61F2u; // mp_m_freemode_01
+static const uint32_t VEH_HASH           = 0x9628879Cu; // granger
+static const uint32_t WPN_HASH           = 0x2BE6766Bu; // WEAPON_SMG
+static const uint32_t REL_PLAYER         = 0xF8204EF1u; // PLAYER
 
-static uint32_t g_pedHash = 0x9B22DBAFu;
+static uint32_t g_pedHash = 0;
 static int g_guards[GUARD_COUNT];
+static int g_guardSpawnTime[GUARD_COUNT];
 static int g_guardCount = 0;
 static int g_vehicles[2];
 static int g_vehicleCount = 0;
@@ -126,6 +130,7 @@ static int g_lastTask = 0;
 static int g_lastSpawn = 0;
 static int g_lastToggle = 0;
 static int g_lastNav = 0;
+static int g_firstSpawnAttempt = 0;
 static bool g_menuOpen = false;
 static int g_menuIndex = 0;
 static int g_pendingAction = 0;
@@ -183,13 +188,18 @@ static bool padCancel() {
 }
 
 static void RemoveGuardAt(int idx) {
-    for (int i = idx; i < g_guardCount - 1; ++i) g_guards[i] = g_guards[i + 1];
+    for (int i = idx; i < g_guardCount - 1; ++i) {
+        g_guards[i] = g_guards[i + 1];
+        g_guardSpawnTime[i] = g_guardSpawnTime[i + 1];
+    }
     g_guardCount--;
 }
+
 static void RemoveVehicleAt(int idx) {
     for (int i = idx; i < g_vehicleCount - 1; ++i) g_vehicles[i] = g_vehicles[i + 1];
     g_vehicleCount--;
 }
+
 static void ClearGuards() {
     for (int i = 0; i < g_guardCount; ++i) {
         int g = g_guards[i];
@@ -230,7 +240,15 @@ static void SetupGuard(int ped) {
     }
 }
 
-static void SpawnOneGuard(int player) {
+static bool SpawnOneGuard(int player, int now) {
+    if (g_pedHash == 0) return false;
+
+    // Model load pipeline
+    if (!invoke<bool>(N_HAS_MODEL_LOADED, g_pedHash)) {
+        invokeVoid(N_REQUEST_MODEL, g_pedHash);
+        return false;
+    }
+
     Vector3 ppos = invoke<Vector3>(N_GET_ENTITY_COORDS, player, true);
     float phead = invoke<float>(N_GET_ENTITY_HEADING, player);
 
@@ -240,10 +258,13 @@ static void SpawnOneGuard(int player) {
     float z = ppos.z;
 
     int ped = invoke<int>(N_CREATE_PED, 4, g_pedHash, x, y, z, phead, false, true);
-    if (ped == 0 || !invoke<bool>(N_DOES_ENTITY_EXIST, ped)) return;
+    if (ped == 0) return false;
 
     SetupGuard(ped);
-    g_guards[g_guardCount++] = ped;
+    g_guards[g_guardCount] = ped;
+    g_guardSpawnTime[g_guardCount] = now;
+    g_guardCount++;
+    return true;
 }
 
 static void SeatGuards() {
@@ -275,6 +296,11 @@ static void EnsureVehicles(int playerVeh, int needed) {
     }
     if (g_vehicleCount >= needed) return;
 
+    if (!invoke<bool>(N_HAS_MODEL_LOADED, VEH_HASH)) {
+        invokeVoid(N_REQUEST_MODEL, VEH_HASH);
+        return;
+    }
+
     Vector3 base = invoke<Vector3>(N_GET_ENTITY_COORDS, playerVeh, true);
     float heading = invoke<float>(N_GET_ENTITY_HEADING, playerVeh);
     Vector3 fwd = invoke<Vector3>(N_GET_ENTITY_FORWARD_VECTOR, playerVeh);
@@ -284,7 +310,7 @@ static void EnsureVehicles(int playerVeh, int needed) {
         base.x - fwd.x * backDist,
         base.y - fwd.y * backDist,
         base.z, heading, false, true);
-    if (v == 0 || !invoke<bool>(N_DOES_ENTITY_EXIST, v)) return;
+    if (v == 0) return;
 
     invokeVoid(N_SET_ENTITY_INVINCIBLE, v, true);
     invokeVoid(N_SET_VEHICLE_ON_GROUND_PROPERLY, v, 5.0f);
@@ -325,14 +351,16 @@ static void HandleFollowAndVehicles(int player, int now) {
     }
 }
 
-static void MaintainGuards() {
+static void MaintainGuards(int now) {
     for (int i = 0; i < g_guardCount; ) {
         int g = g_guards[i];
-        if (g == 0 || !invoke<bool>(N_DOES_ENTITY_EXIST, g) ||
-            invoke<bool>(N_IS_PED_DEAD_OR_DYING, g, true)) {
+        bool exists = (g != 0) && invoke<bool>(N_DOES_ENTITY_EXIST, g);
+        bool dead = exists && invoke<bool>(N_IS_PED_DEAD_OR_DYING, g, true);
+
+        if ((!exists && now - g_guardSpawnTime[i] > 1200) || dead) {
             RemoveGuardAt(i);
         } else {
-            invokeVoid(N_SET_ENTITY_INVINCIBLE, g, true);
+            if (exists) invokeVoid(N_SET_ENTITY_INVINCIBLE, g, true);
             ++i;
         }
     }
@@ -350,17 +378,28 @@ static void DrawText(const char* text, float x, float y, float scale, int r, int
 }
 
 static void DrawUI() {
-    invokeVoid(N_DRAW_RECT, 0.10f, 0.05f, 0.016f, 0.028f, 0, 255, 120, 255, 0);
+    // below radar so it's never covered
+    float hy = 0.22f;
+    invokeVoid(N_DRAW_RECT, 0.12f, hy + 0.012f, 0.018f, 0.028f, 0, 255, 120, 255, 0);
 
-    char status[32];
-    status[0] = 'G'; status[1] = 'U'; status[2] = 'A'; status[3] = 'R'; status[4] = 'D'; status[5] = 'S';
-    status[6] = ':'; status[7] = ' ';
-    status[8] = (char)('0' + (g_guardCount % 10));
-    status[9] = '/'; status[10] = '8';
-    status[11] = ' '; status[12] = 'v'; status[13] = '6';
-    status[14] = 0;
+    char status[40];
+    int idx = 0;
+    status[idx++] = 'G'; status[idx++] = 'U'; status[idx++] = 'A'; status[idx++] = 'R'; status[idx++] = 'D'; status[idx++] = 'S';
+    status[idx++] = ':'; status[idx++] = ' ';
+    status[idx++] = (char)('0' + (g_guardCount % 10));
+    status[idx++] = '/'; status[idx++] = '8';
+    status[idx++] = ' '; status[idx++] = 'v'; status[idx++] = '7';
+    status[idx++] = ' '; status[idx++] = 'H'; status[idx++] = ':';
 
-    DrawText(status, 0.115f, 0.034f, 0.30f, 180, 255, 180, 255, false, true);
+    const char* hex = "0123456789ABCDEF";
+    uint32_t h = g_pedHash;
+    for (int shift = 12; shift >= 0; shift -= 4) {
+        status[idx++] = hex[(h >> shift) & 0xF];
+    }
+    status[idx++] = ' '; status[idx++] = 'Y'; status[idx++] = '/'; status[idx++] = 'F'; status[idx++] = '9';
+    status[idx] = 0;
+
+    DrawText(status, 0.135f, hy + 0.002f, 0.28f, 180, 255, 180, 255, false, true);
 
     if (!g_menuOpen) return;
 
@@ -372,7 +411,7 @@ static void DrawUI() {
     };
 
     float cx = 0.50f;
-    float top = 0.30f;
+    float top = 0.32f;
     invokeVoid(N_DRAW_RECT, cx, top + 0.13f, 0.38f, 0.32f, 0, 0, 0, 210, 0);
     invokeVoid(N_DRAW_RECT, cx, top, 0.38f, 0.048f, 25, 95, 180, 240, 0);
     DrawText("BODYGUARD SQUAD", cx, top - 0.014f, 0.34f, 255, 255, 255, 255, true, true);
@@ -398,9 +437,10 @@ static void ScriptMain() {
                             !invoke<bool>(N_IS_PED_DEAD_OR_DYING, player, true));
 
         if (playerValid) {
-            if (g_pedHash == 0x9B22DBAFu) {
+            if (g_pedHash == 0) {
                 uint32_t h = invoke<uint32_t>(N_GET_ENTITY_MODEL, player);
                 if (h != 0) g_pedHash = h;
+                else g_pedHash = FREE_HASH_FALLBACK;
             }
 
             if (g_groupIndex < 0) {
@@ -409,11 +449,22 @@ static void ScriptMain() {
                 if (g_groupIndex < 0) g_groupIndex = 0;
             }
 
-            MaintainGuards();
+            MaintainGuards(now);
 
-            if (g_guardCount < GUARD_COUNT && now > 500 && now - g_lastSpawn > 200) {
-                SpawnOneGuard(player);
-                g_lastSpawn = now;
+            // first spawn attempt timestamp
+            if (g_firstSpawnAttempt == 0) g_firstSpawnAttempt = now;
+
+            // if player model fails to spawn after 2.5s, switch to freemode fallback
+            if (g_guardCount == 0 && now - g_firstSpawnAttempt > 2500 && g_pedHash != FREE_HASH_FALLBACK) {
+                g_pedHash = FREE_HASH_FALLBACK;
+                g_firstSpawnAttempt = now;
+                invokeVoid(N_REQUEST_MODEL, g_pedHash);
+            }
+
+            // Auto-spawn: keep retrying until 8 guards
+            if (g_guardCount < GUARD_COUNT && now > 500 && now - g_lastSpawn > 250) {
+                if (SpawnOneGuard(player, now)) g_lastSpawn = now;
+                else g_lastSpawn = now - 150; // retry slightly faster if model pending
             }
 
             if (controlPressed(0, 45) || controlPressed(2, 45)) g_reqToggle = true;
@@ -442,7 +493,7 @@ static void ScriptMain() {
                 g_pendingAction = 0;
                 if (act == 1) {
                     ClearGuards();
-                    for (int i = 0; i < GUARD_COUNT; ++i) SpawnOneGuard(player);
+                    for (int i = 0; i < GUARD_COUNT; ++i) SpawnOneGuard(player, now);
                     g_menuOpen = false;
                 } else if (act == 2) {
                     Vector3 base = invoke<Vector3>(N_GET_ENTITY_COORDS, player, true);
@@ -454,7 +505,7 @@ static void ScriptMain() {
                             base.x - fwd.x * backDist,
                             base.y - fwd.y * backDist,
                             base.z, heading, false, true);
-                        if (v == 0 || !invoke<bool>(N_DOES_ENTITY_EXIST, v)) break;
+                        if (v == 0) break;
                         invokeVoid(N_SET_ENTITY_INVINCIBLE, v, true);
                         invokeVoid(N_SET_VEHICLE_ON_GROUND_PROPERLY, v, 5.0f);
                         g_vehicles[g_vehicleCount++] = v;
