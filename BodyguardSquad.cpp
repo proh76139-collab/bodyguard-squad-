@@ -1,7 +1,7 @@
 // file: BodyguardSquad.cpp
-// target: GTA V iOS Port (ScriptHookV ASI x64) — v5
-// reverse-pushed native args (port stack order), player model hash (always loaded),
-// direct CREATE_PED retry, auto-spawns 8 invincible SMG guards + 2 Granger convoy
+// target: GTA V iOS Port (ScriptHookV ASI x64) — v6
+// forward-pushed native args (FIFO stack), 2-arg END_TEXT_COMMAND_DISPLAY_TEXT,
+// player model hash, auto-spawns 8 invincible SMG guards + 2-car Granger convoy
 
 #include <windows.h>
 #include <stdint.h>
@@ -31,12 +31,12 @@ static inline void pushArg(float v) {
     nativePush64((UINT64)c.u);
 }
 
-// REVERSE push: argN first, arg0 last (port wrapper order)
+// FORWARD push: arg0 first, argN last (FIFO stack)
 static void pushAll() {}
 template<typename T, typename... Rest>
 static void pushAll(T first, Rest... rest) {
-    pushAll(rest...);
     pushArg(first);
+    pushAll(rest...);
 }
 
 template<typename T, typename... Args>
@@ -58,7 +58,6 @@ static const UINT64 N_PLAYER_PED_ID                      = 0xD80958FC74E988A6ULL
 static const UINT64 N_DOES_ENTITY_EXIST                  = 0x7239B21A38F536BAULL;
 static const UINT64 N_IS_PED_DEAD_OR_DYING               = 0x3317DEDB88C95BF3ULL;
 static const UINT64 N_GET_GAME_TIMER                     = 0x9CD27B0045628463ULL;
-static const UINT64 N_REQUEST_MODEL                      = 0x963D27A58DF860ACULL;
 static const UINT64 N_GET_ENTITY_COORDS                  = 0x3FEF770D40960D5AULL;
 static const UINT64 N_GET_ENTITY_HEADING                 = 0xE83D4F9BA2A38914ULL;
 static const UINT64 N_GET_ENTITY_FORWARD_VECTOR          = 0x44A8FCB8ED227738ULL;
@@ -116,7 +115,7 @@ static const uint32_t VEH_HASH   = 0x9628879Cu; // granger
 static const uint32_t WPN_HASH   = 0x2BE6766Bu; // WEAPON_SMG
 static const uint32_t REL_PLAYER = 0xF8204EF1u; // PLAYER
 
-static uint32_t g_pedHash = 0x9B22DBAFu; // player_zero fallback
+static uint32_t g_pedHash = 0x9B22DBAFu;
 static int g_guards[GUARD_COUNT];
 static int g_guardCount = 0;
 static int g_vehicles[2];
@@ -358,7 +357,7 @@ static void DrawUI() {
     status[6] = ':'; status[7] = ' ';
     status[8] = (char)('0' + (g_guardCount % 10));
     status[9] = '/'; status[10] = '8';
-    status[11] = ' '; status[12] = 'v'; status[13] = '5';
+    status[11] = ' '; status[12] = 'v'; status[13] = '6';
     status[14] = 0;
 
     DrawText(status, 0.115f, 0.034f, 0.30f, 180, 255, 180, 255, false, true);
@@ -412,7 +411,6 @@ static void ScriptMain() {
 
             MaintainGuards();
 
-            // Auto-spawn 8 guards after 0.5s, one every 200ms
             if (g_guardCount < GUARD_COUNT && now > 500 && now - g_lastSpawn > 200) {
                 SpawnOneGuard(player);
                 g_lastSpawn = now;
